@@ -42,6 +42,7 @@ test = [
 [project.scripts]
 korean-rental-etl = "korean_rental_etl.cli.cli:main"
 etl-runner = "korean_rental_etl.scheduler.runner:main"
+korean-rental-api = "korean_rental_etl.api.server:main"
 
 [build-system]
 requires = ["hatchling"]
