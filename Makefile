@@ -31,7 +31,6 @@ ci: lint typecheck test ## Run full CI pipeline (lint + typecheck + test)
 smoke: ## Run scheduler and CLI smoke tests
 	uv run korean-rental-etl --version
 	uv run etl-runner healthcheck
-	uv run etl-runner workflows >/dev/null
 	@echo "Smoke test passed"
 
 verify-deploy: ## Build and verify the lightweight scheduler container
@@ -45,7 +44,6 @@ verify-deploy: ## Build and verify the lightweight scheduler container
 	done
 	docker compose exec -T scheduler korean-rental-etl --version
 	docker compose exec -T scheduler etl-runner healthcheck
-	docker compose exec -T scheduler etl-runner workflows >/dev/null
 	@echo "Lightweight scheduler verified"
 
 clean: ## Clean build artifacts

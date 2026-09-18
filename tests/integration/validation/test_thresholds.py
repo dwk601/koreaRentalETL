@@ -100,6 +100,26 @@ class TestThresholdsIntegration:
         assert res.passed is True
         assert "Current: 60" in res.message
 
+    def test_check_parsed_rows_threshold_ignores_non_transform_rows(
+        self, test_conn: psycopg.Connection
+    ):
+        """Extract/load audit rows do not lower the transform rolling baseline."""
+        with test_conn.cursor() as cur:
+            for task_id, rows in (("transform", 100), ("extract", 0), ("load", 0)):
+                cur.execute(
+                    "INSERT INTO audit.etl_runs (task_id, source_name, status, started_at, rows_transformed) VALUES (%s, 'all', 'success', NOW(), %s)",
+                    (task_id, rows),
+                )
+            cur.execute(
+                "INSERT INTO audit.etl_runs (task_id, source_name, status, started_at, rows_transformed) VALUES ('transform', 'all', 'running', NOW(), 60) RETURNING id"
+            )
+            run_id = cur.fetchone()["id"]
+            test_conn.commit()
+
+        result = check_parsed_rows_threshold(run_id)
+        assert result.passed is True
+        assert "Threshold: 50" in result.message
+
     def test_check_parsed_rows_threshold_fails(self, test_conn: psycopg.Connection):
         """parsed_rows threshold fails if current rows_transformed < 50% of avg of last 5 runs."""
         with test_conn.cursor() as cur:

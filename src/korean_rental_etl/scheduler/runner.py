@@ -1,9 +1,4 @@
-"""Small, durable workflow runner used by Supercronic.
-
-This preserves the former Airflow task order, retries, timeouts, run identifiers,
-audit metadata, persisted history, logs, and optional SMTP notifications without
-running an Airflow metadata database, scheduler, or webserver.
-"""
+"""Small, durable workflow runner used by Supercronic."""
 
 from __future__ import annotations
 
@@ -12,18 +7,14 @@ import fcntl
 import json
 import os
 import signal
-import smtplib
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from email.message import EmailMessage
 from pathlib import Path
-from typing import IO, cast
 
 STATE = Path(os.getenv("SCHEDULER_STATE_DIR", "/var/lib/korean-rental-etl"))
-LOGS = Path(os.getenv("SCHEDULER_LOG_DIR", "/var/log/korean-rental-etl"))
 TERMINATE_GRACE_SECONDS = 10
 
 
@@ -31,6 +22,7 @@ TERMINATE_GRACE_SECONDS = 10
 class Task:
     name: str
     command: tuple[str, ...]
+    continue_on_failure: bool = False
 
 
 @dataclass(frozen=True)
@@ -49,9 +41,12 @@ WORKFLOWS = {
         dag_id="korean_rental_full_etl",
         schedule="0 */6 * * *",
         tasks=(
-            Task("health_check", ("python", "-c", "print('Health check passed')")),
             Task("source_preflight", ("korean-rental-etl", "sources", "check")),
-            Task("extract", ("korean-rental-etl", "extract", "--all")),
+            Task(
+                "extract",
+                ("korean-rental-etl", "extract", "--all"),
+                continue_on_failure=True,
+            ),
             Task("transform", ("korean-rental-etl", "transform", "--all")),
             Task("load", ("korean-rental-etl", "load")),
             Task("validate", ("korean-rental-etl", "validate")),
@@ -76,45 +71,9 @@ WORKFLOWS = {
 }
 
 
-def paths() -> tuple[Path, Path]:
+def paths() -> Path:
     STATE.mkdir(parents=True, exist_ok=True)
-    LOGS.mkdir(parents=True, exist_ok=True)
-    return STATE / "history.jsonl", STATE / "runner.lock"
-
-
-def history(limit: int = 20) -> list[dict[str, object]]:
-    history_path, _ = paths()
-    if not history_path.exists():
-        return []
-    lines = history_path.read_text(encoding="utf-8").splitlines()
-    return [json.loads(line) for line in lines[-limit:]]
-
-
-def record(run: dict[str, object]) -> None:
-    history_path, _ = paths()
-    with history_path.open("a", encoding="utf-8") as output:
-        output.write(json.dumps(run, ensure_ascii=False) + "\n")
-        output.flush()
-        os.fsync(output.fileno())
-
-
-def notify(run: dict[str, object]) -> None:
-    recipient = os.getenv("SMTP_TO")
-    host = os.getenv("SMTP_HOST")
-    if not recipient or not host:
-        return
-
-    message = EmailMessage()
-    message["To"] = recipient
-    message["From"] = os.getenv("SMTP_FROM", "etl@localhost")
-    message["Subject"] = f"Korean Rental ETL - {run['status']}"
-    message.set_content(json.dumps(run, ensure_ascii=False, indent=2))
-    with smtplib.SMTP(host, int(os.getenv("SMTP_PORT", "25")), timeout=30) as smtp:
-        if os.getenv("SMTP_STARTTLS", "false").lower() == "true":
-            smtp.starttls()
-        if os.getenv("SMTP_USER"):
-            smtp.login(os.environ["SMTP_USER"], os.getenv("SMTP_PASSWORD", ""))
-        smtp.send_message(message)
+    return STATE / "runner.lock"
 
 
 def _command_for(task: Task, workflow: Workflow, run_id: str) -> list[str]:
@@ -137,12 +96,8 @@ def _stop_process(child: subprocess.Popen[bytes] | None) -> None:
         child.wait()
 
 
-def _run_task(
-    command: list[str],
-    output: IO[bytes],
-    timeout_seconds: float,
-) -> tuple[subprocess.Popen[bytes], int]:
-    child = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
+def _run_task(command: list[str], timeout_seconds: float) -> tuple[subprocess.Popen[bytes], int]:
+    child = subprocess.Popen(command, stdout=None, stderr=subprocess.STDOUT)
     try:
         return child, child.wait(timeout=timeout_seconds)
     except subprocess.TimeoutExpired:
@@ -153,7 +108,7 @@ def _run_task(
 def run_workflow(dag_id: str, run_id: str | None = None) -> int:
     workflow = WORKFLOWS[dag_id]
     run_id = run_id or "scheduled__" + datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    _, lock_path = paths()
+    lock_path = paths()
 
     with lock_path.open("w", encoding="utf-8") as lock:
         try:
@@ -162,17 +117,12 @@ def run_workflow(dag_id: str, run_id: str | None = None) -> int:
             print("Another workflow is already running; skipping this invocation.", file=sys.stderr)
             return 75
 
-        run: dict[str, object] = {
-            "dag_id": dag_id,
-            "run_id": run_id,
-            "status": "running",
-            "started_at": datetime.now(UTC).isoformat(),
-            "tasks": [],
-        }
-        record(run)
+        status = "running"
+        task_results: list[dict[str, object]] = []
         started = time.monotonic()
         child: subprocess.Popen[bytes] | None = None
         interrupted = False
+        workflow_failed = False
 
         def stop(*_: object) -> None:
             nonlocal interrupted
@@ -182,52 +132,68 @@ def run_workflow(dag_id: str, run_id: str | None = None) -> int:
         previous_handlers = {
             sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)
         }
-        log_path = LOGS / f"{dag_id}__{run_id.replace('/', '_')}.log"
         try:
-            with log_path.open("ab", buffering=0) as output:
-                for task in workflow.tasks:
-                    command = _command_for(task, workflow, run_id)
-                    exit_code = 1
-                    for attempt in range(workflow.retries + 1):
-                        remaining = workflow.run_timeout_seconds - (time.monotonic() - started)
-                        if remaining <= 0 or interrupted:
-                            exit_code = 124 if not interrupted else 143
-                            break
-                        child, exit_code = _run_task(
-                            command,
-                            output,
-                            min(workflow.task_timeout_seconds, remaining),
+            for task in workflow.tasks:
+                command = _command_for(task, workflow, run_id)
+                exit_code = 1
+                for attempt in range(workflow.retries + 1):
+                    remaining = workflow.run_timeout_seconds - (time.monotonic() - started)
+                    if remaining <= 0 or interrupted:
+                        exit_code = 124 if not interrupted else 143
+                        task_results.append(
+                            {
+                                "name": task.name,
+                                "attempt": attempt + 1,
+                                "exit_code": exit_code,
+                            }
                         )
-                        task_result = {
+                        break
+                    child, exit_code = _run_task(
+                        command,
+                        min(workflow.task_timeout_seconds, remaining),
+                    )
+                    task_results.append(
+                        {
                             "name": task.name,
                             "attempt": attempt + 1,
                             "exit_code": exit_code,
                         }
-                        tasks = cast("list[dict[str, object]]", run["tasks"])
-                        tasks.append(task_result)
-                        if exit_code == 0:
-                            break
-                        if attempt < workflow.retries and not interrupted:
-                            time.sleep(workflow.retry_delay_seconds)
-                    if exit_code:
-                        run["status"] = "cancelled" if interrupted else "failed"
+                    )
+                    if exit_code == 0:
                         break
-                else:
-                    run["status"] = "success"
+                    if attempt < workflow.retries and not interrupted:
+                        time.sleep(workflow.retry_delay_seconds)
+
+                if exit_code:
+                    workflow_failed = True
+                    status = "cancelled" if interrupted else "failed"
+                    if not interrupted:
+                        print(
+                            f"Task {task.name} failed after {workflow.retries + 1} attempt(s); "
+                            "continuing."
+                            if task.continue_on_failure
+                            else f"Task {task.name} failed; stopping workflow.",
+                            file=sys.stderr,
+                        )
+                    if interrupted or not task.continue_on_failure:
+                        break
+            if status == "running" and not workflow_failed:
+                status = "success"
         except Exception as error:
-            run["status"] = "failed"
-            run["error"] = f"{type(error).__name__}: {error}"
+            status = "failed"
+            print(f"Workflow runner failed: {type(error).__name__}: {error}", file=sys.stderr)
         finally:
             for sig, handler in previous_handlers.items():
                 signal.signal(sig, handler)
-            run.update(finished_at=datetime.now(UTC).isoformat(), log_path=str(log_path))
-            record(run)
+            summary = {
+                "dag_id": dag_id,
+                "run_id": run_id,
+                "status": status,
+                "tasks": task_results,
+            }
+            print(json.dumps(summary, ensure_ascii=False, separators=(",", ":")))
 
-    try:
-        notify(run)
-    except Exception as error:
-        print(f"SMTP notification failed: {error}", file=sys.stderr)
-    return 0 if run["status"] == "success" else 1
+    return 0 if status == "success" else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -236,30 +202,14 @@ def main(argv: list[str] | None = None) -> int:
     run_parser = subparsers.add_parser("run", help="Run one workflow immediately")
     run_parser.add_argument("workflow", choices=WORKFLOWS)
     run_parser.add_argument("--run-id")
-    subparsers.add_parser("status", help="Print the latest persisted run")
-    history_parser = subparsers.add_parser("history", help="Print persisted run history")
-    history_parser.add_argument("--limit", type=int, default=20)
     subparsers.add_parser("healthcheck", help="Check writable scheduler state")
-    subparsers.add_parser("workflows", help="Print workflow definitions")
     args = parser.parse_args(argv)
 
     if args.command == "run":
         return run_workflow(args.workflow, args.run_id)
-    if args.command == "healthcheck":
-        history_path, lock_path = paths()
-        for path in (history_path, lock_path):
-            with path.open("a", encoding="utf-8"):
-                pass
-        return 0
-    if args.command == "workflows":
-        print(json.dumps({name: asdict(item) for name, item in WORKFLOWS.items()}, indent=2))
-        return 0
-
-    rows = history(getattr(args, "limit", 20))
-    result = rows[-1] if rows and args.command == "status" else rows
-    if args.command == "status" and not rows:
-        result = {"status": "never-run"}
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    lock_path = paths()
+    with lock_path.open("a", encoding="utf-8"):
+        pass
     return 0
 
 
