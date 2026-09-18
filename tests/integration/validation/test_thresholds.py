@@ -120,6 +120,56 @@ class TestThresholdsIntegration:
         assert result.passed is True
         assert "Threshold: 50" in result.message
 
+    def test_check_parsed_rows_threshold_history_of_only_extract_and_load(
+        self, test_conn: psycopg.Connection
+    ):
+        """With no transform history the check skips instead of using zero-row tasks."""
+        with test_conn.cursor() as cur:
+            for task_id in ("extract", "load", "extract", "load", "extract"):
+                cur.execute(
+                    "INSERT INTO audit.etl_runs (task_id, source_name, status, started_at, rows_transformed) "
+                    "VALUES (%s, 'all', 'success', NOW(), 0)",
+                    (task_id,),
+                )
+            cur.execute(
+                "INSERT INTO audit.etl_runs (task_id, source_name, status, started_at, rows_transformed) "
+                "VALUES ('transform', 'all', 'running', NOW(), 5) RETURNING id"
+            )
+            run_id = cur.fetchone()["id"]
+            test_conn.commit()
+
+        result = check_parsed_rows_threshold(run_id)
+        assert result.passed is True
+        assert "No historical data" in result.message
+
+    def test_check_parsed_rows_threshold_low_current_still_fails_with_mixed_rows(
+        self, test_conn: psycopg.Connection
+    ):
+        """The task filter must not turn a genuine drop into a pass."""
+        with test_conn.cursor() as cur:
+            for _ in range(5):
+                cur.execute(
+                    "INSERT INTO audit.etl_runs (task_id, source_name, status, started_at, rows_transformed) "
+                    "VALUES ('transform', 'all', 'success', NOW(), 100)"
+                )
+            for task_id in ("extract", "load"):
+                cur.execute(
+                    "INSERT INTO audit.etl_runs (task_id, source_name, status, started_at, rows_transformed) "
+                    "VALUES (%s, 'all', 'success', NOW(), 0)",
+                    (task_id,),
+                )
+            cur.execute(
+                "INSERT INTO audit.etl_runs (task_id, source_name, status, started_at, rows_transformed) "
+                "VALUES ('transform', 'all', 'running', NOW(), 10) RETURNING id"
+            )
+            run_id = cur.fetchone()["id"]
+            test_conn.commit()
+
+        result = check_parsed_rows_threshold(run_id)
+        assert result.passed is False
+        assert "Current: 10" in result.message
+        assert "avg 100" in result.message
+
     def test_check_parsed_rows_threshold_fails(self, test_conn: psycopg.Connection):
         """parsed_rows threshold fails if current rows_transformed < 50% of avg of last 5 runs."""
         with test_conn.cursor() as cur:

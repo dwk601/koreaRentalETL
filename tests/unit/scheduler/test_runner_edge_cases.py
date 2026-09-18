@@ -1,0 +1,400 @@
+"""Edge-case coverage for the trimmed Supercronic workflow runner.
+
+Complements tests/unit/scheduler/test_runner.py: process plumbing, retry
+bookkeeping, run-level timeout, signal handling, error paths and the CLI
+surface that survived the monitoring trim.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from korean_rental_etl.scheduler import runner
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _summary(capsys) -> dict:
+    """Return the single JSON summary line printed by a run."""
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    return json.loads(lines[0])
+
+
+@pytest.fixture
+def state_dir(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setattr(runner, "STATE", tmp_path / "state")
+    return tmp_path / "state"
+
+
+def _workflow(monkeypatch, *tasks: runner.Task, **overrides) -> runner.Workflow:
+    """Register a cleanup-shaped workflow with the given tasks."""
+    workflow = replace(
+        runner.WORKFLOWS["korean_rental_cleanup"],
+        tasks=tasks,
+        retries=overrides.pop("retries", 0),
+        retry_delay_seconds=overrides.pop("retry_delay_seconds", 0),
+        **overrides,
+    )
+    monkeypatch.setitem(runner.WORKFLOWS, workflow.dag_id, workflow)
+    return workflow
+
+
+# --------------------------------------------------------------------------
+# monitoring surface removal
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["notify", "record", "history", "LOGS"])
+def test_monitoring_surface_is_gone(name: str):
+    """History file, log dir and SMTP notification helpers no longer exist."""
+    assert not hasattr(runner, name)
+
+
+def test_runner_source_has_no_smtp_or_log_env_reads():
+    """No SMTP_* / SCHEDULER_LOG_DIR env reads remain in the runner."""
+    source = Path(runner.__file__).read_text(encoding="utf-8")
+    assert "SMTP" not in source
+    assert "SCHEDULER_LOG_DIR" not in source
+    assert "smtplib" not in source
+
+
+def test_makefile_no_longer_calls_removed_workflows_subcommand():
+    """`make smoke` / `make verify-deploy` must not call `etl-runner workflows`."""
+    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "etl-runner workflows" not in makefile
+    assert "etl-runner healthcheck" in makefile
+
+
+def test_paths_creates_state_dir_and_returns_lock_path(state_dir):
+    lock_path = runner.paths()
+    assert lock_path == state_dir / "runner.lock"
+    assert state_dir.is_dir()
+
+
+def test_command_for_cleanup_tasks_gets_no_run_identifiers():
+    """Only extract/transform/load/validate receive audit identifiers."""
+    workflow = runner.WORKFLOWS["korean_rental_cleanup"]
+    for task in workflow.tasks:
+        assert runner._command_for(task, workflow, "run-1") == list(task.command)
+
+
+# --------------------------------------------------------------------------
+# _run_task / _stop_process plumbing
+# --------------------------------------------------------------------------
+
+
+def test_run_task_does_not_capture_stdout(monkeypatch):
+    """stdout must stay inherited (None) so output flows to Supercronic."""
+    seen: dict = {}
+
+    class FakePopen:
+        def __init__(self, command, **kwargs):
+            seen["command"] = command
+            seen.update(kwargs)
+
+        def wait(self, timeout=None):
+            seen["timeout"] = timeout
+            return 0
+
+    monkeypatch.setattr(runner.subprocess, "Popen", FakePopen)
+    child, exit_code = runner._run_task(["true"], 12.5)
+
+    assert exit_code == 0
+    assert isinstance(child, FakePopen)
+    assert seen["stdout"] is None
+    assert seen["timeout"] == 12.5
+
+
+def test_run_task_propagates_child_exit_code():
+    _, exit_code = runner._run_task([sys.executable, "-c", "raise SystemExit(3)"], 30)
+    assert exit_code == 3
+
+
+def test_run_task_kills_child_and_returns_124_on_timeout():
+    child, exit_code = runner._run_task(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        0.2,
+    )
+    assert exit_code == 124
+    assert child.poll() is not None, "timed-out child must not be left running"
+
+
+def test_stop_process_tolerates_none_and_finished_children():
+    runner._stop_process(None)
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    runner._stop_process(child)  # already exited: must be a no-op
+    assert child.poll() is not None
+
+
+# --------------------------------------------------------------------------
+# retries
+# --------------------------------------------------------------------------
+
+
+def test_retry_recovers_and_run_succeeds(state_dir, monkeypatch, capsys):
+    """A task that fails once then succeeds keeps the workflow green."""
+    workflow = _workflow(monkeypatch, runner.Task("cleanup", ("cleanup",)), retries=2)
+    exit_codes = iter([1, 0])
+    sleeps: list[float] = []
+    monkeypatch.setattr(runner.time, "sleep", sleeps.append)
+    monkeypatch.setattr(runner, "_run_task", lambda command, timeout: (None, next(exit_codes)))
+
+    assert runner.run_workflow(workflow.dag_id, "retry-ok") == 0
+    summary = _summary(capsys)
+    assert summary["status"] == "success"
+    assert summary["tasks"] == [
+        {"name": "cleanup", "attempt": 1, "exit_code": 1},
+        {"name": "cleanup", "attempt": 2, "exit_code": 0},
+    ]
+    assert sleeps == [workflow.retry_delay_seconds], "one backoff between the two attempts"
+
+
+def test_no_retry_delay_after_the_final_attempt(state_dir, monkeypatch, capsys):
+    workflow = _workflow(
+        monkeypatch, runner.Task("cleanup", ("cleanup",)), retries=2, retry_delay_seconds=7
+    )
+    sleeps: list[float] = []
+    monkeypatch.setattr(runner.time, "sleep", sleeps.append)
+    monkeypatch.setattr(runner, "_run_task", lambda command, timeout: (None, 1))
+
+    assert runner.run_workflow(workflow.dag_id, "retry-exhausted") == 1
+    summary = _summary(capsys)
+    assert [task["attempt"] for task in summary["tasks"]] == [1, 2, 3]
+    assert sleeps == [7, 7], "no sleep after the last attempt"
+
+
+# --------------------------------------------------------------------------
+# continue_on_failure
+# --------------------------------------------------------------------------
+
+
+def test_continue_on_failure_task_exhausts_retries_before_moving_on(state_dir, monkeypatch, capsys):
+    workflow = _workflow(
+        monkeypatch,
+        runner.Task("extract", ("extract",), continue_on_failure=True),
+        runner.Task("load", ("load",)),
+        retries=1,
+    )
+    commands: list[str] = []
+
+    def fake_run(command, timeout):
+        commands.append(command[0])
+        return None, 2 if command[0] == "extract" else 0
+
+    monkeypatch.setattr(runner, "_run_task", fake_run)
+
+    assert runner.run_workflow(workflow.dag_id, "extract-retries") == 1
+    assert commands == ["extract", "extract", "load"]
+    summary = _summary(capsys)
+    assert summary["status"] == "failed"
+    assert [(t["name"], t["attempt"]) for t in summary["tasks"]] == [
+        ("extract", 1),
+        ("extract", 2),
+        ("load", 1),
+    ]
+
+
+def test_failing_load_after_failing_extract_still_stops_the_workflow(
+    state_dir, monkeypatch, capsys
+):
+    """continue_on_failure is per task: a plain task failure still aborts."""
+    workflow = _workflow(
+        monkeypatch,
+        runner.Task("extract", ("extract",), continue_on_failure=True),
+        runner.Task("transform", ("transform",)),
+        runner.Task("load", ("load",)),
+    )
+    commands: list[str] = []
+
+    def fake_run(command, timeout):
+        commands.append(command[0])
+        return None, 2
+
+    monkeypatch.setattr(runner, "_run_task", fake_run)
+
+    assert runner.run_workflow(workflow.dag_id, "transform-stops") == 1
+    assert commands == ["extract", "transform"], "load must not run after transform fails"
+    assert _summary(capsys)["status"] == "failed"
+
+
+def test_continue_on_failure_is_only_set_on_extract():
+    """Exactly one task in the shipped workflows tolerates failure."""
+    tolerant = [
+        (workflow.dag_id, task.name)
+        for workflow in runner.WORKFLOWS.values()
+        for task in workflow.tasks
+        if task.continue_on_failure
+    ]
+    assert tolerant == [("korean_rental_full_etl", "extract")]
+
+
+def test_task_defaults_to_aborting_the_workflow():
+    assert runner.Task("x", ("x",)).continue_on_failure is False
+
+
+# --------------------------------------------------------------------------
+# run-level timeout, interruption and error paths
+# --------------------------------------------------------------------------
+
+
+def test_exhausted_run_timeout_reports_124_without_launching_the_task(
+    state_dir, monkeypatch, capsys
+):
+    workflow = _workflow(monkeypatch, runner.Task("cleanup", ("cleanup",)), run_timeout_seconds=0)
+
+    def fail(command, timeout):  # pragma: no cover - must never run
+        raise AssertionError("task must not start once the run budget is gone")
+
+    monkeypatch.setattr(runner, "_run_task", fail)
+
+    assert runner.run_workflow(workflow.dag_id, "out-of-budget") == 1
+    summary = _summary(capsys)
+    assert summary["status"] == "failed"
+    assert summary["tasks"] == [{"name": "cleanup", "attempt": 1, "exit_code": 124}]
+
+
+def test_signal_during_run_marks_cancelled_and_skips_later_tasks(state_dir, monkeypatch, capsys):
+    workflow = _workflow(
+        monkeypatch,
+        runner.Task("first", ("first",)),
+        runner.Task("second", ("second",)),
+        retries=1,
+    )
+    commands: list[str] = []
+
+    def fake_run(command, timeout):
+        commands.append(command[0])
+        os.kill(os.getpid(), signal.SIGTERM)  # handled by the runner's own handler
+        return None, 143
+
+    monkeypatch.setattr(runner, "_run_task", fake_run)
+
+    assert runner.run_workflow(workflow.dag_id, "cancelled") == 1
+    assert commands == ["first"], "no retry and no later task after an interrupt"
+    summary = _summary(capsys)
+    assert summary["status"] == "cancelled"
+    assert [task["name"] for task in summary["tasks"]] == ["first", "first"]
+
+
+def test_summary_does_not_fabricate_attempts_for_tasks_that_never_ran(
+    state_dir, monkeypatch, capsys
+):
+    """WORKER-BUG: an attempt skipped for lack of run budget is reported as a real run.
+
+    The task runs once and exits 2; the run budget is then gone, so attempt 2 is
+    never launched. The summary - now the only workflow history - nevertheless
+    records a second attempt with exit_code 124, inventing a timeout that never
+    happened. Only attempts that actually started a process may be reported.
+    """
+    workflow = _workflow(
+        monkeypatch,
+        runner.Task("cleanup", ("cleanup",)),
+        retries=1,
+        run_timeout_seconds=100,
+    )
+    ticks = iter([0.0, 0.0, 1_000.0])  # start, attempt 1 check, attempt 2 check
+    monkeypatch.setattr(runner.time, "monotonic", lambda: next(ticks, 1_000.0))
+    launched: list[list[str]] = []
+
+    def fake_run(command, timeout):
+        launched.append(command)
+        return None, 2
+
+    monkeypatch.setattr(runner, "_run_task", fake_run)
+
+    assert runner.run_workflow(workflow.dag_id, "phantom") == 1
+    summary = _summary(capsys)
+    assert len(launched) == 1
+    assert summary["tasks"] == [{"name": "cleanup", "attempt": 1, "exit_code": 2}]
+
+
+def test_signal_handlers_are_restored_after_a_run(state_dir, monkeypatch, capsys):
+    _workflow(monkeypatch, runner.Task("cleanup", ("cleanup",)))
+    monkeypatch.setattr(runner, "_run_task", lambda command, timeout: (None, 0))
+    before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+
+    assert runner.run_workflow("korean_rental_cleanup", "handlers") == 0
+    capsys.readouterr()
+
+    assert {sig: signal.getsignal(sig) for sig in before} == before
+
+
+def test_unexpected_error_still_prints_a_summary_and_fails(state_dir, monkeypatch, capsys):
+    _workflow(monkeypatch, runner.Task("cleanup", ("cleanup",)))
+
+    def boom(command, timeout):
+        raise RuntimeError("popen exploded")
+
+    monkeypatch.setattr(runner, "_run_task", boom)
+
+    assert runner.run_workflow("korean_rental_cleanup", "boom") == 1
+    captured = capsys.readouterr()
+    summary = json.loads(captured.out.strip())
+    assert summary["status"] == "failed"
+    assert summary["tasks"] == []
+    assert "RuntimeError: popen exploded" in captured.err
+
+
+def test_default_run_id_is_generated_when_omitted(state_dir, monkeypatch, capsys):
+    _workflow(monkeypatch, runner.Task("cleanup", ("cleanup",)))
+    monkeypatch.setattr(runner, "_run_task", lambda command, timeout: (None, 0))
+
+    assert runner.run_workflow("korean_rental_cleanup") == 0
+    assert _summary(capsys)["run_id"].startswith("scheduled__")
+
+
+def test_lock_is_released_so_the_next_invocation_can_run(state_dir, monkeypatch, capsys):
+    _workflow(monkeypatch, runner.Task("cleanup", ("cleanup",)))
+    monkeypatch.setattr(runner, "_run_task", lambda command, timeout: (None, 0))
+
+    assert runner.run_workflow("korean_rental_cleanup", "first") == 0
+    assert runner.run_workflow("korean_rental_cleanup", "second") == 0
+    statuses = [json.loads(line)["status"] for line in capsys.readouterr().out.splitlines()]
+    assert statuses == ["success", "success"]
+
+
+# --------------------------------------------------------------------------
+# CLI surface
+# --------------------------------------------------------------------------
+
+
+def test_main_run_forwards_workflow_and_run_id(monkeypatch):
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        runner, "run_workflow", lambda dag, run_id: calls.append((dag, run_id)) or 7
+    )
+
+    assert runner.main(["run", "korean_rental_cleanup", "--run-id", "abc"]) == 7
+    assert calls == [("korean_rental_cleanup", "abc")]
+
+
+@pytest.mark.parametrize("argv", [[], ["status"], ["history"], ["workflows"]])
+def test_removed_subcommands_and_missing_command_are_rejected(argv):
+    with pytest.raises(SystemExit) as excinfo:
+        runner.main(argv)
+    assert excinfo.value.code == 2
+
+
+def test_main_rejects_unknown_workflow():
+    with pytest.raises(SystemExit) as excinfo:
+        runner.main(["run", "not_a_workflow"])
+    assert excinfo.value.code == 2
+
+
+def test_healthcheck_is_idempotent_and_does_not_truncate_the_lock(state_dir, monkeypatch):
+    assert runner.main(["healthcheck"]) == 0
+    lock = state_dir / "runner.lock"
+    lock.write_text("marker", encoding="utf-8")
+
+    assert runner.main(["healthcheck"]) == 0
+    assert lock.read_text(encoding="utf-8") == "marker"
