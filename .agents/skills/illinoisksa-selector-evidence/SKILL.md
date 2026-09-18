@@ -1,6 +1,6 @@
 ---
 name: illinoisksa-selector-evidence
-description: An agent should load this skill when changing or diagnosing IllinoisKSA extraction or parsing selectors, `uid`/`pageid` URL handling, notice-row filtering, or the IllinoisKSA HTML fixtures. An agent should not load it for other rental-board sources, generic HTML scraping, or live-site probing unless a fresh selector check is explicitly required.
+description: Guides repository-specific IllinoisKSA extraction and parsing selector evidence. It applies when changing or diagnosing `uid`/`pageid` URL handling, notice-row filtering, or the IllinoisKSA HTML fixtures. It does not apply to other rental-board sources, generic HTML scraping, or live-site probing unless a fresh selector check is explicitly required.
 ---
 
 # IllinoisKSA selector evidence

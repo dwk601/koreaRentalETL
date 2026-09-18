@@ -1,6 +1,6 @@
 ---
 name: korea-rental-backup-recovery
-description: An agent should load this skill when working on this repository's PostgreSQL backup, restore, dump safety, or recovery-drill procedures, especially when the request mentions `make backup`, `make restore`, `pg_dump`, `pg_restore`, or destructive restore behavior. An agent should not load it for ordinary schema changes, migrations, or unrelated database operations.
+description: Guides repository-specific PostgreSQL backup, restore, dump safety, and recovery-drill work. It applies when a request mentions `make backup`, `make restore`, `pg_dump`, `pg_restore`, or destructive restore behavior. It does not apply to ordinary schema changes, migrations, or unrelated database operations.
 ---
 
 # Korea rental backup and recovery
