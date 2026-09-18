@@ -44,11 +44,11 @@ class TestSchema:
             assert "is_active" in columns
 
     def test_sources_seeded(self, test_conn: psycopg.Connection) -> None:
-        """Sources table is seeded with 6 sources."""
+        """Sources table is seeded with the seven rows from migrations 001 and 003."""
         with test_conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM public.sources")
             count = cur.fetchone()[0]
-            assert count == 6
+            assert count == 7
 
     def test_scraped_pages_table(self, test_conn: psycopg.Connection) -> None:
         """Raw scraped_pages table exists."""
@@ -72,7 +72,6 @@ class TestSchema:
             )
             columns = {row[0] for row in cur.fetchall()}
             assert "title_ko" in columns
-            assert "title_en" in columns
             assert "rent_monthly_usd" in columns
             assert "geo_point" in columns
 

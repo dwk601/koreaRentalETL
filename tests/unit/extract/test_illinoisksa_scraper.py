@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -16,18 +17,26 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-def _force_fixture(monkeypatch: pytest.MonkeyPatch, scraper: Any) -> None:
-    def _raise(*_: Any, **__: Any) -> None:
-        raise RuntimeError("network disabled in unit tests")
-
-    monkeypatch.setattr(scraper, "fetch_page", _raise)
+def _inject_fixture(monkeypatch: pytest.MonkeyPatch, scraper: Any) -> None:
+    fixture = (
+        Path(__file__).parent.parent.parent.parent
+        / "tests"
+        / "fixtures"
+        / "html"
+        / scraper.source_name
+        / "list_page_1.html"
+    )
+    scraper.max_pages = 1
+    monkeypatch.setattr(
+        scraper, "fetch_page", lambda url, **kwargs: scraper.parse_html(fixture.read_text())
+    )
 
 
 class TestIllinoisksaScraper:
     @pytest.fixture
     def scraper(self, monkeypatch: pytest.MonkeyPatch) -> IllinoisksaScraper:
         s = IllinoisksaScraper(source_id=6)
-        _force_fixture(monkeypatch, s)
+        _inject_fixture(monkeypatch, s)
         return s
 
     def test_crawl_list_pages_from_fixture(self, scraper: IllinoisksaScraper) -> None:

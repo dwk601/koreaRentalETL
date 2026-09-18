@@ -77,6 +77,12 @@ class TestLocationNormalizer:
     def test_empty(self) -> None:
         result = normalize_location("")
         assert result["city"] is None
+        assert result["city_matched"] is False
+
+    def test_does_not_match_la_inside_word(self) -> None:
+        result = normalize_location("large room in Irvine")
+        assert result["city"] == "Irvine"
+        assert result["city_matched"] is True
 
 
 class TestContactNormalizer:

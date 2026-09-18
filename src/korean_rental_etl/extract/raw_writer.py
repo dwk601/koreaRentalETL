@@ -71,30 +71,6 @@ def save(
     return inserted
 
 
-def get_page(source_id: int, url: str) -> dict[str, object] | None:
-    """Get the most recent scraped page for a source+URL.
-
-    Args:
-        source_id: Source ID.
-        url: URL to look up.
-
-    Returns:
-        Dict with page data or None if not found.
-    """
-    with get_cursor() as cur:
-        cur.execute(
-            """
-            SELECT id, source_id, url, html_content, content_hash, http_status, fetched_at
-            FROM raw.scraped_pages
-            WHERE source_id = %s AND url = %s
-            ORDER BY fetched_at DESC
-            LIMIT 1
-            """,
-            (source_id, url),
-        )
-        return cur.fetchone()  # type: ignore[return-value]
-
-
 def get_unparsed_pages(source_id: int, limit: int = 100) -> list[dict[str, object]]:
     """Get raw pages that haven't been parsed yet.
 

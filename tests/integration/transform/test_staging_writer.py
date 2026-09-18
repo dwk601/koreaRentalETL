@@ -40,9 +40,7 @@ class TestStagingWriter:
             "lat": 34.05,
             "lon": -118.25,
             "is_duplicate": False,
-            "duplicate_of": None,
             "canonical_id": None,
-            "errors": {},
         }
 
         row_id = insert_staging_row(row)
@@ -93,9 +91,7 @@ class TestStagingWriter:
             "lat": None,
             "lon": None,
             "is_duplicate": False,
-            "duplicate_of": None,
             "canonical_id": None,
-            "errors": {},
         }
 
         row_id = insert_staging_row(row)
@@ -145,9 +141,7 @@ class TestStagingWriter:
             "lat": 34.05,
             "lon": -118.25,
             "is_duplicate": False,
-            "duplicate_of": None,
             "canonical_id": None,
-            "errors": {},
         }
 
         row_id_1 = insert_staging_row(row1)
@@ -207,9 +201,7 @@ class TestStagingWriter:
             "lat": 34.05,
             "lon": -118.25,
             "is_duplicate": False,
-            "duplicate_of": None,
             "canonical_id": None,
-            "errors": {},
         }
 
         insert_staging_row(row)
@@ -255,9 +247,7 @@ class TestStagingWriter:
                 "lat": 34.05,
                 "lon": -118.25,
                 "is_duplicate": False,
-                "duplicate_of": None,
                 "canonical_id": None,
-                "errors": {},
             }
             insert_staging_row(row)
 

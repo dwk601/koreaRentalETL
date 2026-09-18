@@ -3,9 +3,6 @@
 Bypasses DB / Redis / audit logging. Calls crawl_list_pages() directly and fetch_detail()
 on the first listing of each source.
 
-Detects when a scraper silently falls back to the test fixture (the source scrapers
-catch fetch errors and read tests/fixtures/html/<source>/list_page_1.html). Those
-listings are NOT live data, so we flag them.
 """
 
 from __future__ import annotations
@@ -33,21 +30,6 @@ logging.getLogger("playwright").setLevel(logging.WARNING)
 SAMPLE_LIMIT = 5  # only collect this many listings to keep the run quick
 
 
-class FixtureFallbackDetector(logging.Handler):
-    """Captures the 'Could not fetch list page, using fixture fallback' warning."""
-
-    def __init__(self) -> None:
-        super().__init__(level=logging.WARNING)
-        self.fixture_fallback = False
-        self.messages: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        msg = record.getMessage()
-        self.messages.append(msg)
-        if "fixture fallback" in msg:
-            self.fixture_fallback = True
-
-
 def verify_source(src_config: Any) -> dict[str, Any]:
     """Run crawl_list_pages() (limited) and fetch_detail() once for the source.
 
@@ -64,26 +46,13 @@ def verify_source(src_config: Any) -> dict[str, Any]:
         "detail_ok": False,
         "detail_status": None,
         "detail_html_len": 0,
-        "fixture_fallback": False,
-        "warnings": [],
         "error": None,
         "list_duration_s": None,
         "detail_duration_s": None,
     }
 
-    # Attach a detector to the source's scraper logger
-    detector = FixtureFallbackDetector()
-    scraper_logger = logging.getLogger(f"korean_rental_etl.extract.scrapers.{name}")
-    scraper_logger.addHandler(detector)
-    scraper_logger.setLevel(logging.WARNING)
-
     try:
-        try:
-            scraper = ScraperFactory.create(src_config, source_id=1)
-        except Exception as e:
-            result["error"] = f"factory: {e}"
-            return result
-
+        scraper = ScraperFactory.create(src_config, source_id=1)
         # 1) crawl list pages (sample only)
         listings: list[dict[str, Any]] = []
         t0 = time.time()
@@ -98,22 +67,16 @@ def verify_source(src_config: Any) -> dict[str, Any]:
                 {"title": lst.get("title", "")[:80], "url": lst.get("url", "")}
                 for lst in listings[:3]
             ]
-            result["list_ok"] = len(listings) > 0 and not detector.fixture_fallback
+            result["list_ok"] = len(listings) > 0
         except Exception as e:
             result["list_duration_s"] = round(time.time() - t0, 2)
             result["error"] = f"crawl_list_pages: {e}\n{traceback.format_exc()}"
             return result
-        finally:
-            result["fixture_fallback"] = detector.fixture_fallback
-            result["warnings"] = list(detector.messages)
 
         if not listings:
             result["error"] = "list page returned 0 listings"
             return result
 
-        if detector.fixture_fallback:
-            result["error"] = "fell back to test fixture - live fetch failed silently"
-            # Still try the detail fetch on the fixture URL just to see the failure mode
         # 2) fetch first detail page
         sample_url = listings[0]["url"]
         t1 = time.time()
@@ -128,9 +91,8 @@ def verify_source(src_config: Any) -> dict[str, Any]:
             result["detail_duration_s"] = round(time.time() - t1, 2)
             result["error"] = (result.get("error") or "") + f" | fetch_detail({sample_url}): {e}"
             return result
-
-    finally:
-        scraper_logger.removeHandler(detector)
+    except Exception as e:
+        result["error"] = f"factory or verification: {e}"
 
     return result
 
@@ -144,7 +106,6 @@ def fmt_result(r: dict[str, Any]) -> str:
         f"took={r['list_duration_s']}s)",
         f"  detail_ok:          {r['detail_ok']}  (status={r['detail_status']}, "
         f"html_len={r['detail_html_len']}, took={r['detail_duration_s']}s)",
-        f"  fixture_fallback:   {r['fixture_fallback']}",
     ]
     if r["sample_listings"]:
         lines.append("  sample listings:")
@@ -177,8 +138,6 @@ def main() -> int:
                 "sample_listings": [],
                 "detail_status": None,
                 "detail_html_len": 0,
-                "fixture_fallback": False,
-                "warnings": [],
                 "list_duration_s": None,
                 "detail_duration_s": None,
                 "error": f"unhandled: {e}",
@@ -197,7 +156,7 @@ def main() -> int:
         flag = "PASS" if r["list_ok"] and r["detail_ok"] else "FAIL"
         list_flag = "L+" if r["list_ok"] else "L-"
         det_flag = "D+" if r["detail_ok"] else "D-"
-        fix = " [FIXTURE]" if r["fixture_fallback"] else ""
+        fix = ""
         err = ""
         if not (r["list_ok"] and r["detail_ok"]) and r["error"]:
             err = f" :: {r['error'].splitlines()[0][:120]}"

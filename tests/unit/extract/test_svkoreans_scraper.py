@@ -15,18 +15,19 @@ FIXTURES_DIR = (
 )
 
 
-def _force_fixture(monkeypatch: pytest.MonkeyPatch, scraper: Any) -> None:
-    def _raise(*_: Any, **__: Any) -> None:
-        raise RuntimeError("network disabled in unit tests")
-
-    monkeypatch.setattr(scraper, "fetch_page", _raise)
+def _inject_fixture(monkeypatch: pytest.MonkeyPatch, scraper: Any) -> None:
+    fixture = FIXTURES_DIR / "list_page_1.html"
+    scraper.max_pages = 1
+    monkeypatch.setattr(
+        scraper, "fetch_page", lambda url, **kwargs: scraper.parse_html(fixture.read_text())
+    )
 
 
 class TestSvkoreansScraper:
     @pytest.fixture
     def scraper(self, monkeypatch: pytest.MonkeyPatch) -> SvkoreansScraper:
         s = SvkoreansScraper(source_id=1)
-        _force_fixture(monkeypatch, s)
+        _inject_fixture(monkeypatch, s)
         return s
 
     def test_crawl_list_pages_from_fixture(self, scraper: SvkoreansScraper) -> None:

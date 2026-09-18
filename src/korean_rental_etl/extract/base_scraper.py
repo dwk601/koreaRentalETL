@@ -179,14 +179,7 @@ class BaseScraper(ABC):
         return Selector(content=html)
 
     def _fixture_path(self, name: str) -> Path:
-        """Resolve fixture file path for this scraper.
-
-        Args:
-            name: Fixture filename (e.g., 'list_page_1.html').
-
-        Returns:
-            Path to fixture file under tests/fixtures/html/<source_name>/.
-        """
+        """Resolve a committed offline fixture path for unit tests."""
         return (
             Path(__file__).parent.parent.parent.parent
             / "tests"
@@ -332,6 +325,8 @@ class BaseScraper(ABC):
         extracted = 0
         skipped_stale = 0
         skipped_seen = 0
+        failed = 0
+        observed_urls: list[str] = []
 
         try:
             for listing in self.crawl_list_pages():
@@ -344,6 +339,9 @@ class BaseScraper(ABC):
                     logger.debug("Skipping stale URL: %s (post_date=%s)", url, post_date)
                     continue
 
+                # Refresh active listings even when their detail page is already seen.
+                observed_urls.append(url)
+
                 # Detail-page gating: skip if already seen in Redis
                 if redis_seen(self.source_name, url):
                     skipped_seen += 1
@@ -351,8 +349,13 @@ class BaseScraper(ABC):
                     continue
 
                 self._delay()
-                detail = self._with_retry(self.fetch_detail, url)
-                if detail is None:
+                try:
+                    detail = self.fetch_detail(url)
+                except BanDetectedError:
+                    raise
+                except Exception as e:
+                    failed += 1
+                    logger.warning("Failed to fetch detail %s: %s", url, e)
                     continue
 
                 inserted = save(
@@ -368,6 +371,22 @@ class BaseScraper(ABC):
                 # Mark as seen regardless (even if duplicate, to avoid re-fetch)
                 redis_mark(self.source_name, url)
 
+            if observed_urls:
+                from korean_rental_etl.db.connection import get_cursor
+
+                try:
+                    with get_cursor() as cur:
+                        cur.execute(
+                            """
+                            UPDATE public.listings
+                            SET last_seen_at = NOW()
+                            WHERE source_id = %s AND url = ANY(%s)
+                            """,
+                            (self.source_id, observed_urls),
+                        )
+                except Exception as e:
+                    logger.warning("Could not refresh last_seen_at: %s", e)
+
             skipped = skipped_stale + skipped_seen
             logger.info(
                 "[%s] extract summary: extracted=%d skipped=%d (stale=%d already_seen=%d)",
@@ -377,9 +396,20 @@ class BaseScraper(ABC):
                 skipped_stale,
                 skipped_seen,
             )
-            finish_run(run_db_id, status="success", rows_extracted=extracted)
+            finish_run(
+                run_db_id,
+                status="success",
+                rows_extracted=extracted,
+                rows_failed=failed,
+            )
         except Exception as e:
-            finish_run(run_db_id, status="failed", rows_extracted=extracted, error_message=str(e))
+            finish_run(
+                run_db_id,
+                status="failed",
+                rows_extracted=extracted,
+                rows_failed=failed,
+                error_message=str(e),
+            )
             raise
 
         return extracted, skipped

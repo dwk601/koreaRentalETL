@@ -30,19 +30,8 @@ class KtownKoreadailyScraper(BaseScraper):
 
     def crawl_list_pages(self) -> Iterator[dict[str, Any]]:
         for page_url in self._paginated_list_urls():
-            try:
-                response = self.fetch_page(page_url)
-                selector = response
-            except Exception:
-                logger.exception("Could not fetch page %s, using fixture fallback", page_url)
-                # Only use fixture for page 1
-                if "page=1" not in page_url and "?page=" in page_url:
-                    break
-                fixture_path = self._fixture_path("list_page_1.html")
-                if not fixture_path.exists():
-                    break
-                html = fixture_path.read_text()
-                selector = self.parse_html(html)
+            response = self.fetch_page(page_url)
+            selector = response
 
             # First pass: collect best title per listing_id (image anchors have empty text).
             best: dict[str, dict[str, Any]] = {}

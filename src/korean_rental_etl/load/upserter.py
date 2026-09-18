@@ -44,10 +44,14 @@ def upsert_batch(rows: list[dict[str, Any]], run_db_id: int) -> tuple[int, int, 
                                         title_ko, body_ko,
                                         rent_monthly_usd, deposit_usd, lease_type, currency_raw, price_raw_ko,
                                         posted_at_utc, city, state_or_province, country, address_raw,
-                                        phone, kakao_id, email, category,
+                                        phone, kakao_id, email, category, geo_point,
                                         is_active, last_seen_at
                                     ) VALUES (
-                                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, NOW()
+                                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                                        CASE WHEN %s::float8 IS NOT NULL AND %s::float8 IS NOT NULL
+                                             THEN ST_SetSRID(ST_MakePoint(%s::float8, %s::float8), 4326)
+                                             ELSE NULL END,
+                                        TRUE, NOW()
                                     )
                                     ON CONFLICT (source_id, source_listing_id) DO UPDATE SET
                                         title_ko = EXCLUDED.title_ko,
@@ -65,6 +69,7 @@ def upsert_batch(rows: list[dict[str, Any]], run_db_id: int) -> tuple[int, int, 
                                         kakao_id = EXCLUDED.kakao_id,
                                         email = EXCLUDED.email,
                                         category = EXCLUDED.category,
+                                        geo_point = EXCLUDED.geo_point,
                                         is_active = TRUE,
                                         last_seen_at = NOW(),
                                         updated_at = NOW()
@@ -90,6 +95,10 @@ def upsert_batch(rows: list[dict[str, Any]], run_db_id: int) -> tuple[int, int, 
                                 row.get("kakao_id"),
                                 row.get("email"),
                                 row.get("category"),
+                                row.get("lon"),
+                                row.get("lat"),
+                                row.get("lon"),
+                                row.get("lat"),
                             ),
                         )
                         result = cur.fetchone()
@@ -145,40 +154,45 @@ def load_from_staging(
         source_name="all" if source_id is None else str(source_id),
     )
 
-    with get_cursor() as cur:
-        if source_id:
-            cur.execute(
-                """
-                SELECT * FROM staging.listings_staging
-                WHERE source_id = %s AND loaded_at IS NULL
-                LIMIT %s
-                """,
-                (source_id, BATCH_SIZE),
-            )
-        else:
-            cur.execute(
-                """
-                SELECT * FROM staging.listings_staging
-                WHERE loaded_at IS NULL
-                LIMIT %s
-                """,
-                (BATCH_SIZE,),
-            )
-        rows: list[dict[str, Any]] = cur.fetchall()  # type: ignore[assignment]
-
     loaded = 0
     failed = 0
     try:
-        batch_loaded, batch_failed, staging_ids = upsert_batch(rows, run_db_id)
-        loaded += batch_loaded
-        failed += batch_failed
-
-        if staging_ids:
+        cursor_id = 0
+        while True:
             with get_cursor() as cur:
-                cur.execute(
-                    "UPDATE staging.listings_staging SET loaded_at = NOW() WHERE id = ANY(%s)",
-                    (staging_ids,),
-                )
+                if source_id:
+                    cur.execute(
+                        """
+                        SELECT * FROM staging.listings_staging
+                        WHERE source_id = %s AND loaded_at IS NULL AND id > %s
+                        ORDER BY id LIMIT %s
+                        """,
+                        (source_id, cursor_id, BATCH_SIZE),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT * FROM staging.listings_staging
+                        WHERE loaded_at IS NULL AND id > %s
+                        ORDER BY id LIMIT %s
+                        """,
+                        (cursor_id, BATCH_SIZE),
+                    )
+                rows: list[dict[str, Any]] = cur.fetchall()  # type: ignore[assignment]
+
+            if not rows:
+                break
+            cursor_id = int(rows[-1]["id"])
+            batch_loaded, batch_failed, staging_ids = upsert_batch(rows, run_db_id)
+            loaded += batch_loaded
+            failed += batch_failed
+
+            if staging_ids:
+                with get_cursor() as cur:
+                    cur.execute(
+                        "UPDATE staging.listings_staging SET loaded_at = NOW() WHERE id = ANY(%s)",
+                        (staging_ids,),
+                    )
 
         finish_run(run_db_id, status="success", rows_loaded=loaded, rows_failed=failed)
     except Exception as e:

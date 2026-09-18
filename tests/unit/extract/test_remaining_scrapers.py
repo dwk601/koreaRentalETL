@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -16,23 +17,28 @@ from korean_rental_etl.extract.scrapers.missyusa import MissyusaScraper
 from korean_rental_etl.extract.scrapers.radiokorea import RadiokoreaScraper
 
 
-def _force_fixture(monkeypatch: pytest.MonkeyPatch, scraper: Any) -> None:
-    """Make `fetch_page` raise so the scraper falls through to its fixture path.
-
-    Unit tests must be hermetic - they should not hit the network.
-    """
-
-    def _raise(*_: Any, **__: Any) -> None:  # pragma: no cover - trivial
-        raise RuntimeError("network disabled in unit tests")
-
-    monkeypatch.setattr(scraper, "fetch_page", _raise)
+def _inject_fixture(monkeypatch: pytest.MonkeyPatch, scraper: Any) -> None:
+    """Return the committed list fixture for the single page under test."""
+    fixture = (
+        Path(__file__).parent.parent.parent.parent
+        / "tests"
+        / "fixtures"
+        / "html"
+        / scraper.source_name
+        / "list_page_1.html"
+    )
+    if scraper.source_name != "radiokorea":
+        scraper.max_pages = 1
+    monkeypatch.setattr(
+        scraper, "fetch_page", lambda url, **kwargs: scraper.parse_html(fixture.read_text())
+    )
 
 
 class TestGtksaScraper:
     @pytest.fixture
     def scraper(self, monkeypatch: pytest.MonkeyPatch) -> GtksaScraper:
         s = GtksaScraper(source_id=2)
-        _force_fixture(monkeypatch, s)
+        _inject_fixture(monkeypatch, s)
         return s
 
     def test_crawl_list_pages(self, scraper: GtksaScraper) -> None:
@@ -53,7 +59,7 @@ class TestMissyusaScraper:
     @pytest.fixture
     def scraper(self, monkeypatch: pytest.MonkeyPatch) -> MissyusaScraper:
         s = MissyusaScraper(source_id=3)
-        _force_fixture(monkeypatch, s)
+        _inject_fixture(monkeypatch, s)
         return s
 
     def test_crawl_list_pages(self, scraper: MissyusaScraper) -> None:
@@ -78,7 +84,7 @@ class TestKtownKoreadailyScraper:
     @pytest.fixture
     def scraper(self, monkeypatch: pytest.MonkeyPatch) -> KtownKoreadailyScraper:
         s = KtownKoreadailyScraper(source_id=4)
-        _force_fixture(monkeypatch, s)
+        _inject_fixture(monkeypatch, s)
         return s
 
     def test_crawl_list_pages(self, scraper: KtownKoreadailyScraper) -> None:
@@ -102,7 +108,7 @@ class TestRadiokoreaScraper:
     @pytest.fixture
     def scraper(self, monkeypatch: pytest.MonkeyPatch) -> RadiokoreaScraper:
         s = RadiokoreaScraper(source_id=5)
-        _force_fixture(monkeypatch, s)
+        _inject_fixture(monkeypatch, s)
         return s
 
     def test_crawl_list_pages(self, scraper: RadiokoreaScraper) -> None:
@@ -208,7 +214,7 @@ class TestExtractAll:
             IllinoisksaScraper(source_id=6),
         ]
         for scraper in scrapers:
-            _force_fixture(monkeypatch, scraper)
+            _inject_fixture(monkeypatch, scraper)
             listings = list(scraper.crawl_list_pages())
             assert len(listings) >= 1, f"{scraper.source_name} has no listings"
             assert all("url" in listing for listing in listings)
@@ -231,7 +237,7 @@ class TestLocationSignal:
             IllinoisksaScraper(source_id=6),
         ]
         for scraper in scrapers:
-            _force_fixture(monkeypatch, scraper)
+            _inject_fixture(monkeypatch, scraper)
             listings = list(scraper.crawl_list_pages())
             assert len(listings) >= 1, f"{scraper.source_name} has no listings"
             for listing in listings:

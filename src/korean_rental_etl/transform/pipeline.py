@@ -25,6 +25,15 @@ from korean_rental_etl.transform.staging_writer import get_recent_unloaded, inse
 
 logger = logging.getLogger(__name__)
 
+_PARSERS = {
+    "svkoreans": SVKoreansParser(),
+    "gtksa": GTKSAParser(),
+    "ktown_koreadaily": KtownKoreadailyParser(),
+    "missyusa": MissyusaParser(),
+    "radiokorea": RadiokoreaParser(),
+    "illinoisksa": IllinoisksaParser(),
+}
+
 
 def _get_parser(
     source_name: str,
@@ -38,23 +47,7 @@ def _get_parser(
     | None
 ):
     """Get parser for a source."""
-    parsers: dict[
-        str,
-        SVKoreansParser
-        | GTKSAParser
-        | KtownKoreadailyParser
-        | MissyusaParser
-        | RadiokoreaParser
-        | IllinoisksaParser,
-    ] = {
-        "svkoreans": SVKoreansParser(),
-        "gtksa": GTKSAParser(),
-        "ktown_koreadaily": KtownKoreadailyParser(),
-        "missyusa": MissyusaParser(),
-        "radiokorea": RadiokoreaParser(),
-        "illinoisksa": IllinoisksaParser(),
-    }
-    return parsers.get(source_name)
+    return _PARSERS.get(source_name)
 
 
 def get_source_id_by_name(source_name: str) -> int:
@@ -118,12 +111,12 @@ def transform_row(
     # Geocode (non-fatal if fails)
     lat = None
     lon = None
-    if location_norm.get("address_raw"):
+    if location_norm.get("city_matched"):
         try:
             geo_result = geocode(
-                location_norm["address_raw"],
-                location_norm.get("city"),
-                location_norm.get("country", "US"),
+                address_raw=location_norm["city"],
+                city=None,
+                country=location_norm.get("country", "US"),
             )
             lat = geo_result.get("lat")
             lon = geo_result.get("lon")
@@ -159,9 +152,7 @@ def transform_row(
         "lat": lat,
         "lon": lon,
         "is_duplicate": False,
-        "duplicate_of": None,
         "canonical_id": None,
-        "errors": {},
     }
 
     return row

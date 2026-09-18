@@ -1,5 +1,11 @@
 # Korean Rental ETL - Source Configuration
 # Each source defines a community board to scrape
+# Probed 2026-09-18: heykorean.com returned 200, but no rental-board HTML was captured; skipped.
+# Probed 2026-09-18: ktown1st.com failed TLS certificate verification; skipped.
+# Probed 2026-09-18: seattlen.com returned a 129-byte placeholder; skipped.
+# Probed 2026-09-18: bostonkorea.com returned 200, but no rental-board HTML was captured; skipped.
+# Probed 2026-09-18: koreaportal.com returned 200, but no rental-board HTML was captured; skipped.
+# Probed 2026-09-18: hanintown.com returned a 136-byte placeholder; skipped.
 
 sources:
   - name: svkoreans
@@ -8,7 +14,6 @@ sources:
     fetcher: Fetcher
     schedule: "0 */6 * * *"
     download_delay_sec: 2.0
-    concurrent_requests: 1
     status: active
     description: "SV Korean community rental board"
 
@@ -18,7 +23,6 @@ sources:
     fetcher: Fetcher
     schedule: "0 */6 * * *"
     download_delay_sec: 2.0
-    concurrent_requests: 1
     status: active
     description: "GTKSA rental board"
 
@@ -28,7 +32,6 @@ sources:
     fetcher: StealthyFetcher
     schedule: "0 */4 * * *"
     download_delay_sec: 2.0
-    concurrent_requests: 1
     status: active
     description: "MissyUSA town9 rental section"
 
@@ -38,7 +41,6 @@ sources:
     fetcher: Fetcher
     schedule: "0 */8 * * *"
     download_delay_sec: 2.0
-    concurrent_requests: 1
     status: active
     description: "Korea Daily K-Town rental listings"
 
@@ -48,7 +50,6 @@ sources:
     fetcher: Fetcher
     schedule: "0 */6 * * *"
     download_delay_sec: 2.0
-    concurrent_requests: 1
     status: active
     description: "Radio Korea real estate board"
 
@@ -58,7 +59,6 @@ sources:
     fetcher: Fetcher
     schedule: "0 */6 * * *"
     download_delay_sec: 2.0
-    concurrent_requests: 1
     status: active
     description: "KSA Illinois housing board (KBoard)"
 
@@ -68,6 +68,5 @@ sources:
     fetcher: Fetcher
     schedule: null
     download_delay_sec: 2.0
-    concurrent_requests: 1
     status: disabled
     description: "Hanin Town (disabled placeholder)"

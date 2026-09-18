@@ -19,7 +19,6 @@ class SourceConfig(BaseModel):
     fetcher: Literal["Fetcher", "StealthyFetcher", "DynamicFetcher"] = "Fetcher"
     schedule: str | None = None
     download_delay_sec: float = Field(default=2.0, ge=0)
-    concurrent_requests: int = Field(default=1, ge=1)
     status: Literal["active", "disabled"] = "active"
     description: str = ""
 
