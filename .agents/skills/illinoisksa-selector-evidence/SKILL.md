@@ -5,7 +5,7 @@ description: Guides repository-specific IllinoisKSA extraction and parsing selec
 
 # IllinoisKSA selector evidence
 
-The offline evidence is the committed fixture set under `tests/fixtures/html/illinoisksa/` and the focused scraper/parser tests. The KBoard list uses `tbody > tr`; rows with `.kboard-list-notice` are announcements and must be skipped. Listing links are in `td.kboard-list-title a[href*="mod=document"][href*="uid="]`; the source ID is the numeric `uid` query value. List pagination uses `pageid` with `mod=list`, while detail canonicalization removes `pageid`. Detail pages expose title at `.kboard-title h1`, date at `.detail-attr.detail-date`, and body at `.kboard-content .content-view`; rental/location/contact data is free-form body text rather than a guaranteed metadata table.
+The offline evidence is the committed fixture set under `tests/fixtures/html/illinoisksa/` and the focused scraper/parser tests. The KBoard list uses `tbody > tr`; rows with `.kboard-list-notice` are announcements and must be skipped. `td.kboard-list-uid` contains the board row number, not the source listing ID. Listing links are in `td.kboard-list-title a[href*="mod=document"]`; extract the source ID by applying the numeric `uid` query regex to the href. List pagination uses `pageid` with `mod=list`, while detail canonicalization removes `pageid`. Detail pages expose title at `.kboard-title h1`, date at `.detail-attr.detail-date`, and body at `.kboard-content .content-view`; rental/location/contact data is free-form body text rather than a guaranteed metadata table.
 
 The old selector note recorded one live probe, but it is historical evidence, not a promise that the site remains unchanged. Prefer fixtures and tests before any network check.
 
@@ -14,5 +14,3 @@ The old selector note recorded one live probe, but it is historical evidence, no
 ```bash
 uv run pytest tests/unit/extract/test_illinoisksa_scraper.py tests/unit/transform/parsers/test_parsers.py -q
 ```
-
-If the focused tests or fixture evidence do not establish a changed selector, use `verify: TBD — add or refresh an offline fixture/test before relying on it` rather than inventing a selector.

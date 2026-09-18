@@ -5,7 +5,7 @@ description: Guides repository-specific PostgreSQL backup, restore, dump safety,
 
 # Korea rental backup and recovery
 
-The application database is the business output. Scheduler history and logs are reproducible operational state. `make backup` writes an ignored timestamped custom-format dump under `backups/` using `pg_dump -Fc` through the Compose `postgres` service. `make restore BACKUP_FILE=...` streams that dump to `pg_restore --clean --if-exists`; treat the target database as destructive and verify the input path before running it. Offsite retention/provider settings described in the removed guide were not established by repository source and are intentionally not preserved here.
+Repository evidence covers the manual/local Makefile targets: `make backup` writes an ignored timestamped custom-format dump under `backups/` using `pg_dump -Fc` through the Compose `postgres` service, and `make restore BACKUP_FILE=...` streams that dump to `pg_restore --clean --if-exists`. Treat restore as destructive and verify the input path before running it. The deployment-related references in `.env.example` and `src/korean_rental_etl/db/connection.py` only show Coolify/local `.env` configuration paths; they do not establish a current production backup setup. Offsite storage, retention, and provider settings remain unverified.
 
 ## Verify
 
