@@ -5,7 +5,7 @@ text-fallback branch.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from korean_rental_etl.transform.parsers._common import (
     extract_body_text,
@@ -26,21 +26,25 @@ class TestParseKoreanDate:
         # the falsy guard catches None too. Keep type-correct here.
         assert parse_korean_date("") is None
 
+    # parse_korean_date resolves relative dates against UTC (see its docstring),
+    # so these must compare against the UTC date, not the local one. Using
+    # date.today() made the suite fail whenever the local date differed from UTC
+    # (e.g. after 20:00 US/Eastern).
     def test_today_korean_returns_iso_date(self) -> None:
         result = parse_korean_date("오늘")
-        assert result == date.today().isoformat()
+        assert result == datetime.now(UTC).date().isoformat()
 
     def test_today_english_returns_iso_date(self) -> None:
         result = parse_korean_date("today")
-        assert result == date.today().isoformat()
+        assert result == datetime.now(UTC).date().isoformat()
 
     def test_yesterday_korean_returns_iso_date(self) -> None:
         result = parse_korean_date("어제")
-        assert result == (date.today() - timedelta(days=1)).isoformat()
+        assert result == (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
 
     def test_yesterday_english_returns_iso_date(self) -> None:
         result = parse_korean_date("Yesterday")
-        assert result == (date.today() - timedelta(days=1)).isoformat()
+        assert result == (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
 
     def test_just_now_korean_returns_iso_datetime(self) -> None:
         """방금 returns a full ISO datetime with tz (not just a date)."""

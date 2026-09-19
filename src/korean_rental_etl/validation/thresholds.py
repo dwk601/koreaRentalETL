@@ -50,7 +50,7 @@ def check_parsed_rows_threshold(run_id: int, threshold_ratio: float = 0.5) -> Th
             """
             SELECT AVG(rows_transformed) as avg_val FROM (
                 SELECT rows_transformed FROM audit.etl_runs
-                WHERE id != %s AND rows_transformed IS NOT NULL
+                WHERE id != %s AND task_id = 'transform' AND rows_transformed IS NOT NULL
                 ORDER BY id DESC LIMIT 5
             ) t
             """,
