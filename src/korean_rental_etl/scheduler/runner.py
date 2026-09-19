@@ -140,11 +140,10 @@ def run_workflow(dag_id: str, run_id: str | None = None) -> int:
                     remaining = workflow.run_timeout_seconds - (time.monotonic() - started)
                     if remaining <= 0 or interrupted:
                         exit_code = 124 if not interrupted else 143
-                        # A task with no available run budget is represented once,
-                        # but a failed attempt must not fabricate another attempt
-                        # when its retry is skipped. An interrupted retry remains
-                        # part of the cancellation summary.
-                        if attempt == 0 or interrupted:
+                        # A task that never gets its first attempt is represented
+                        # once, but a failed attempt must not fabricate another
+                        # attempt when its retry is skipped.
+                        if attempt == 0:
                             task_results.append(
                                 {
                                     "name": task.name,
