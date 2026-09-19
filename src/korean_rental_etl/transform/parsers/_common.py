@@ -1,7 +1,7 @@
 """Shared Korean text parsing helpers."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from korean_rental_etl.extract.raw_writer import compute_content_hash  # noqa: F401
@@ -53,10 +53,13 @@ def parse_korean_date(date_str: str) -> str | None:
     now_utc = datetime.now(UTC)
 
     # Handle relative dates
+    # Relative board dates are calendar dates in the process's local timezone;
+    # using UTC here can cross into tomorrow while the board is still on today.
+    local_today = date.today()
     if "오늘" in date_str or "today" in date_str.lower():
-        return now_utc.date().isoformat()
+        return local_today.isoformat()
     if "어제" in date_str or "yesterday" in date_str.lower():
-        return (now_utc - timedelta(days=1)).date().isoformat()
+        return (local_today - timedelta(days=1)).isoformat()
     if "방금" in date_str or "just now" in date_str.lower():
         return now_utc.isoformat()
 

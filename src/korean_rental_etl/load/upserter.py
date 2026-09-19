@@ -48,9 +48,12 @@ def upsert_batch(rows: list[dict[str, Any]], run_db_id: int) -> tuple[int, int, 
                                         is_active, last_seen_at
                                     ) VALUES (
                                         %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                                        CASE WHEN %s::float8 IS NOT NULL AND %s::float8 IS NOT NULL
-                                             THEN ST_SetSRID(ST_MakePoint(%s::float8, %s::float8), 4326)
-                                             ELSE NULL END,
+                                        COALESCE(
+                                            %s::geometry,
+                                            CASE WHEN %s::float8 IS NOT NULL AND %s::float8 IS NOT NULL
+                                                 THEN ST_SetSRID(ST_MakePoint(%s::float8, %s::float8), 4326)
+                                                 ELSE NULL END
+                                        ),
                                         TRUE, NOW()
                                     )
                                     ON CONFLICT (source_id, source_listing_id) DO UPDATE SET
@@ -95,6 +98,7 @@ def upsert_batch(rows: list[dict[str, Any]], run_db_id: int) -> tuple[int, int, 
                                 row.get("kakao_id"),
                                 row.get("email"),
                                 row.get("category"),
+                                row.get("geo_point"),
                                 row.get("lon"),
                                 row.get("lat"),
                                 row.get("lon"),
