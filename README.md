@@ -131,7 +131,6 @@ docker compose exec scheduler korean-rental-etl validate --run-id <run-id>
 | `DOWNLOAD_DELAY_SEC` | No | `2.0` | Delay between scraper requests |
 | `MAX_RETRIES` | No | `3` | Scraper retry count |
 | `EXTRACT_CUTOFF_DAYS` | No | `30` | Listing history window |
-
 | `API_BIND_HOST` | No | `127.0.0.1` | Host address for the API port mapping; keep loopback unless private remote access is explicitly intended |
 | `API_PORT` | No | `8080` | Host port mapped to the API |
 

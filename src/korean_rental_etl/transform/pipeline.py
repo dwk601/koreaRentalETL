@@ -25,7 +25,16 @@ from korean_rental_etl.transform.staging_writer import get_recent_unloaded, inse
 
 logger = logging.getLogger(__name__)
 
-_PARSERS = {
+_Parser = (
+    SVKoreansParser
+    | GTKSAParser
+    | KtownKoreadailyParser
+    | MissyusaParser
+    | RadiokoreaParser
+    | IllinoisksaParser
+)
+
+_PARSERS: dict[str, _Parser] = {
     "svkoreans": SVKoreansParser(),
     "gtksa": GTKSAParser(),
     "ktown_koreadaily": KtownKoreadailyParser(),
@@ -35,17 +44,7 @@ _PARSERS = {
 }
 
 
-def _get_parser(
-    source_name: str,
-) -> (
-    SVKoreansParser
-    | GTKSAParser
-    | KtownKoreadailyParser
-    | MissyusaParser
-    | RadiokoreaParser
-    | IllinoisksaParser
-    | None
-):
+def _get_parser(source_name: str) -> _Parser | None:
     """Get parser for a source."""
     return _PARSERS.get(source_name)
 
