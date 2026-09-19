@@ -60,7 +60,7 @@ The stack contains five services:
 - `scheduler`: Supercronic plus the Python ETL and workflow runner
 - `api`: read-only HTTP API for listings and ETL run records
 
-The API is bound to loopback (`127.0.0.1:8080`) by default; the other services expose no host ports.
+The API is bound to loopback (`127.0.0.1:8087`) by default; the other services expose no host ports. Host port 8080 is avoided because reverse proxies such as Coolify's Traefik occupy it.
 
 ## Operate
 
@@ -78,7 +78,7 @@ docker compose exec scheduler etl-runner run korean_rental_cleanup
 
 ```bash
 docker compose logs -f scheduler
-curl http://127.0.0.1:8080/runs
+curl http://127.0.0.1:8087/runs
 ```
 
 `docker compose logs` shows workflow output. The `/runs` endpoint exposes ETL task history (extract/transform/load rows in `audit.etl_runs`), not workflow history. Only one workflow can run at a time; a second overlapping invocation exits with code `75` instead of duplicating ETL work.
@@ -101,12 +101,12 @@ The API is read-only and provides JSON responses:
 - `GET /runs` — recent ETL task history, with an optional `limit` (maximum 200).
 - `GET /healthz` — database-backed health check.
 
-There is **no authentication**. The default `API_BIND_HOST=127.0.0.1` keeps the API on loopback; it must never face the public internet. Remote access is an explicit opt-in: point `API_BIND_HOST` at an appropriate Tailscale or trusted LAN address and protect that private network yourself. `API_PORT` controls the host port (the container listens on port 8080).
+There is **no authentication**. The default `API_BIND_HOST=127.0.0.1` keeps the API on loopback; it must never face the public internet. Remote access is an explicit opt-in: point `API_BIND_HOST` at an appropriate Tailscale or trusted LAN address and protect that private network yourself. `API_PORT` controls the host port (the container always listens on port 8080 internally).
 
 The API appends PostgreSQL's `default_transaction_read_only=on` option to its connection string while using the ETL credentials. This is a guardrail, not a permission boundary: a compromised process or a database superuser could turn it off. No write endpoints are provided.
 
 ```bash
-curl 'http://127.0.0.1:8080/listings?city=Irvine&limit=5'
+curl 'http://127.0.0.1:8087/listings?city=Irvine&limit=5'
 ```
 
 ### Individual ETL commands
@@ -132,7 +132,7 @@ docker compose exec scheduler korean-rental-etl validate --run-id <run-id>
 | `MAX_RETRIES` | No | `3` | Scraper retry count |
 | `EXTRACT_CUTOFF_DAYS` | No | `30` | Listing history window |
 | `API_BIND_HOST` | No | `127.0.0.1` | Host address for the API port mapping; keep loopback unless private remote access is explicitly intended |
-| `API_PORT` | No | `8080` | Host port mapped to the API |
+| `API_PORT` | No | `8087` | Host port mapped to the API |
 
 See `.env.example` for the complete list. Airflow-specific passwords and hostnames are no longer used.
 
