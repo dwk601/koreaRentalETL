@@ -4,6 +4,8 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from bs4 import BeautifulSoup
+
 from korean_rental_etl.extract.raw_writer import compute_content_hash  # noqa: F401
 from korean_rental_etl.text_utils import extract_title_bracket, first_body_line  # noqa: F401
 
@@ -14,6 +16,8 @@ __all__ = [
     "extract_labelled_field",
     "extract_body_text",
     "extract_contact_block",
+    "extract_price_fallback",
+    "extract_dwelling_features",
     "extract_title_bracket",
     "first_body_line",
     "infer_location",
@@ -145,59 +149,116 @@ def extract_labelled_field(text: str, labels: list[str]) -> str:
     if not text or not labels:
         return ""
 
-    for line in text.split("\n"):
-        line = line.strip()
+    lines = [line.strip() for line in text.splitlines()]
+    for index, line in enumerate(lines):
+        if not line:
+            continue
         for label in labels:
-            # Match both ASCII ':' and full-width '：'
-            for sep in [":", "："]:
-                prefix = f"{label}{sep}"
-                if line.startswith(prefix):
-                    return line[len(prefix) :].strip()
+            match = re.match(
+                rf"^[■□•●▪▶*\-\s]*{re.escape(label)}\s*(?:(?::|：)\s*)?(.*)$",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if not match:
+                continue
+            value = match.group(1).strip()
+            if value:
+                return value
+            for following in lines[index + 1 :]:
+                following = following.strip()
+                if not following:
+                    continue
+                if re.match(r"^[■□•●▪▶*\-\s]*[^:：]{1,20}\s*[:：]", following):
+                    break
+                return following
     return ""
 
 
 def extract_body_text(soup: Any, selectors: list[str]) -> str:
-    """Extract clean text from the first matching CSS selector.
-
-    Preserves line breaks from <p> and <br> tags.
-
-    Args:
-        soup: BeautifulSoup object.
-        selectors: List of CSS selectors to try in order.
-
-    Returns:
-        Clean whitespace-collapsed text with line breaks, or empty string if no match.
-    """
+    """Extract body text while preserving p/br/div line boundaries."""
     if not soup or not selectors:
         return ""
-
     for selector in selectors:
         element = soup.select_one(selector)
-        if element:
-            # Extract text preserving paragraph breaks
-            lines = []
-            for child in element.descendants:
-                if isinstance(child, str):
-                    text = child.strip()
-                    if text:
-                        lines.append(text)
-                elif hasattr(child, "name") and child.name in ("p", "br", "div"):
-                    # Check if this is a direct child (not nested)
-                    if child.parent == element or (
-                        hasattr(child.parent, "name") and child.parent.name in ("p", "div")
-                    ):
-                        pass  # Will be handled by text extraction
-            # Simpler approach: get text from each <p> tag separately
-            paragraphs = []
-            for p in element.find_all(["p", "div"], recursive=False):
-                text = extract_text(p)
-                if text:
-                    paragraphs.append(text)
-            if paragraphs:
-                return "\n".join(paragraphs)
-            # Fallback to full text if no paragraphs
-            return extract_text(element)
+        if not element:
+            continue
+        clone = BeautifulSoup(str(element), "html.parser")
+        for br in clone.find_all("br"):
+            br.replace_with("\n")
+        for block in clone.find_all(["p", "div"]):
+            block.insert_before("\n")
+            block.insert_after("\n")
+        lines = [" ".join(line.split()) for line in clone.get_text().splitlines()]
+        result = "\n".join(line for line in lines if line)
+        if result:
+            return result
     return ""
+
+
+def extract_price_fallback(text: str) -> str:
+    """Return conservative body lines containing advertised currency amounts."""
+    if not text:
+        return ""
+    rejected = re.compile(
+        r"원래|정가|할인|discount|original|promo|promotion|마감|입주일|available|availability",
+        re.IGNORECASE,
+    )
+    currency = re.compile(r"(?:[$₩]|\bUSD\b|\bKRW\b|불|달러|원)", re.IGNORECASE)
+    result: list[str] = []
+    for line in text.splitlines():
+        clean = " ".join(line.split())
+        if clean and currency.search(clean) and re.search(r"\d", clean) and not rejected.search(clean):
+            result.append(clean)
+    return "\n".join(result)
+
+
+def extract_dwelling_features(text: str) -> dict[str, int | float | None]:
+    """Extract unambiguous whole-home counts and interior square footage."""
+    if not text:
+        return {"bedrooms": None, "bathrooms": None, "size_sqft": None}
+    room_offer = re.search(
+        r"룸메|roommate|room\s+for\s+rent|rent\s+a\s+room|master\s+room|방\s*렌트|큰\s*방|방\s*하나|방\s*\d+\s*개",
+        text,
+        re.IGNORECASE,
+    )
+    bedrooms: int | float | None = None
+    bathrooms: int | float | None = None
+
+    def number(raw: str) -> int | float:
+        value = float(raw)
+        return int(value) if value.is_integer() else value
+
+    if not room_offer:
+        patterns = (
+            r"(?P<bed>\d+(?:\.\d+)?)\s*(?:베드(?:룸)?|bed(?:room)?s?|br)\s*[/+&,및]\s*"
+            r"(?P<bath>\d+(?:\.\d+)?)\s*(?:베스|바스|bath(?:room)?s?|ba|화장실)",
+            r"(?P<bed>\d+(?:\.\d+)?)\s*B\s*[/+]\s*(?P<bath>\d+(?:\.\d+)?)\s*B\b",
+            r"(?P<bed>\d+(?:\.\d+)?)\s*bedrooms?\s*(?:/|and|&)\s*"
+            r"(?P<bath>\d+(?:\.\d+)?)\s*bathrooms?",
+        )
+        for pattern in patterns:
+            match = re.search(pattern, text, re.IGNORECASE)
+            if match:
+                bedrooms = number(match.group("bed"))
+                bathrooms = number(match.group("bath"))
+                break
+        if bedrooms is None:
+            match = re.search(r"(\d+(?:\.\d+)?)\s*(?:베드(?:룸)?|bed(?:room)?s?|br)", text, re.IGNORECASE)
+            if match:
+                bedrooms = number(match.group(1))
+        if bathrooms is None:
+            match = re.search(r"(\d+(?:\.\d+)?)\s*(?:베스|바스|bath(?:room)?s?|ba)", text, re.IGNORECASE)
+            if match:
+                bathrooms = number(match.group(1))
+
+    size_sqft: int | None = None
+    for match in re.finditer(r"(?<![\d.])([\d,]+)\s*(?:sq\s*ft|sqft|square\s+feet|sf)\b", text, re.IGNORECASE):
+        context = text[max(0, match.start() - 45) : match.end() + 20]
+        if re.search(r"대지|lot\s*(?:area|size)?|land", context, re.IGNORECASE):
+            continue
+        size_sqft = int(match.group(1).replace(",", ""))
+        break
+    return {"bedrooms": bedrooms, "bathrooms": bathrooms, "size_sqft": size_sqft}
 
 
 def infer_location(title: str, body: str, labelled: str = "") -> str:

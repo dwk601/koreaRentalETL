@@ -42,6 +42,14 @@ def parse_korean_date(s: str, today: date | None = None) -> date | None:
             except ValueError:
                 pass
 
+    # Try YY-MM-DD with an optional time (e.g. GTKSA detail metadata).
+    match = re.match(r"(\d{2})-(\d{1,2})-(\d{1,2})(?:\s+\d{1,2}:\d{2})?", s)
+    if match:
+        try:
+            return date(2000 + int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        except ValueError:
+            pass
+
     # Try MM-DD-YY, MM/DD/YY, MM.DD.YY
     for sep in ["-", ".", "/"]:
         match = re.match(

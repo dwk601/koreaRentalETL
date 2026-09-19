@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import cast
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +18,7 @@ CATEGORY_KEYWORDS = {
         "en": ["condo", "condominium"],
     },
     "house": {
-        "ko": ["주택", "집", "단독주택"],
+        "ko": ["주택", "집", "단독주택", "하우스"],
         "en": ["house", "home", "single family"],
     },
     "room_share": {
@@ -25,7 +26,7 @@ CATEGORY_KEYWORDS = {
         "en": ["room share", "shared room"],
     },
     "roommate_wanted": {
-        "ko": ["룸메이트", "방 구함", "함께 살"],
+        "ko": ["룸메이트", "룸메", "방 구함", "함께 살"],
         "en": ["roommate wanted", "looking for roommate"],
     },
     "sublet": {
@@ -33,7 +34,7 @@ CATEGORY_KEYWORDS = {
         "en": ["sublet", "sublease"],
     },
     "commercial_space": {
-        "ko": ["상가", "사무실", "점포"],
+        "ko": ["상가", "사무실", "사무실상가", "점포"],
         "en": ["commercial", "office", "storefront"],
     },
     "parking": {
@@ -60,7 +61,14 @@ CATEGORY_PRIORITY = [
 ]
 
 
-def classify(title_ko: str = "", body_ko: str = "", title_en: str = "", body_en: str = "") -> str:
+def classify(
+    title_ko: str = "",
+    body_ko: str = "",
+    title_en: str = "",
+    body_en: str = "",
+    *,
+    property_type_raw: str = "",
+) -> str:
     """Classify listing into one of 9 categories.
 
     Args:
@@ -72,11 +80,11 @@ def classify(title_ko: str = "", body_ko: str = "", title_en: str = "", body_en:
     Returns:
         Category string.
     """
-    combined_text = f"{title_ko} {body_ko} {title_en} {body_en}".lower()
+    combined_text = f"{property_type_raw} {title_ko} {body_ko} {title_en} {body_en}".lower()
 
     matched_categories = []
     for category in CATEGORY_PRIORITY:
-        keywords = CATEGORY_KEYWORDS[category]
+        keywords = cast("dict[str, list[str]]", CATEGORY_KEYWORDS.get(category, {"ko": [], "en": []}))
         for kw in keywords["ko"] + keywords["en"]:
             if kw.lower() in combined_text:
                 matched_categories.append(category)

@@ -77,7 +77,7 @@ class RadiokoreaScraper(BaseScraper):
                     continue
                 listing_id = match.group(1)
 
-                # Extract post_date from the .date div within the same anchor
+                # Extract list metadata from the same article anchor.
                 post_date = None
                 date_divs = anchor.css(".date")
                 if date_divs:
@@ -88,11 +88,19 @@ class RadiokoreaScraper(BaseScraper):
                 if post_date and not self._within_cutoff(post_date):
                     page_has_stale = True
 
+                category_nodes = anchor.css(".ca_name")
+                price_nodes = anchor.css(".price")
                 yield self._build_listing(
                     url=full_url,
                     source_listing_id=listing_id,
                     title=title,
-                ) | {"post_date": post_date, "post_date_ambiguous": False}
+                ) | {
+                    "post_date": post_date,
+                    "post_date_ambiguous": False,
+                    "category": category_nodes[0].get_all_text().strip() if category_nodes else None,
+                    "location": self._build_listing(full_url, listing_id, title)["location"],
+                    "price": price_nodes[0].get_all_text().strip() if price_nodes else None,
+                }
 
             # Stop pagination if we found a stale row
             if page_has_stale:

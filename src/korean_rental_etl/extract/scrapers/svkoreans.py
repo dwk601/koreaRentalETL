@@ -6,6 +6,8 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
+from bs4 import BeautifulSoup
+
 from korean_rental_etl.extract.base_scraper import BaseScraper
 from korean_rental_etl.extract.date_utils import parse_korean_date
 
@@ -49,6 +51,20 @@ class SvkoreansScraper(BaseScraper):
                 title = anchor.get_all_text().strip()
                 if not title:
                     continue
+                category = ""
+                if anchor.css("span.na-bar"):
+                    anchor_soup = BeautifulSoup(str(anchor), "html.parser")
+                    for icon in anchor_soup.select(".na-icon"):
+                        icon.decompose()
+                    for bar in anchor_soup.select(".na-bar"):
+                        bar.replace_with("|")
+                    pieces = [
+                        piece.strip()
+                        for piece in anchor_soup.get_text(" ", strip=True).split("|")
+                        if piece.strip()
+                    ]
+                    if len(pieces) >= 3:
+                        category = pieces[0]
 
                 full_url = selector.urljoin(href) if hasattr(selector, "urljoin") else href
                 if not full_url.startswith("http"):
@@ -82,7 +98,12 @@ class SvkoreansScraper(BaseScraper):
                     url=full_url,
                     source_listing_id=listing_id,
                     title=title,
-                ) | {"post_date": post_date, "post_date_ambiguous": False}
+                ) | {
+                    "post_date": post_date,
+                    "post_date_ambiguous": False,
+                    "category": category or None,
+                    "location": self._build_listing(full_url, listing_id, title)["location"],
+                }
 
             # Stop pagination if we found a stale row
             if page_has_stale:
