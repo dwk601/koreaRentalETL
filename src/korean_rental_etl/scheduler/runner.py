@@ -13,9 +13,19 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 STATE = Path(os.getenv("SCHEDULER_STATE_DIR", "/var/lib/korean-rental-etl"))
 TERMINATE_GRACE_SECONDS = 10
+
+# ``_run_task`` waits synchronously, so run_workflow cannot learn about its
+# child from the return value until the child has already exited.  This hook is
+# installed only for the duration of a workflow and lets the signal handler
+# receive the child immediately after Popen creates it.
+_child_started: Callable[[subprocess.Popen[bytes]], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +108,8 @@ def _stop_process(child: subprocess.Popen[bytes] | None) -> None:
 
 def _run_task(command: list[str], timeout_seconds: float) -> tuple[subprocess.Popen[bytes], int]:
     child = subprocess.Popen(command, stdout=None, stderr=subprocess.STDOUT)
+    if _child_started is not None:
+        _child_started(child)
     try:
         return child, child.wait(timeout=timeout_seconds)
     except subprocess.TimeoutExpired:
@@ -124,6 +136,10 @@ def run_workflow(dag_id: str, run_id: str | None = None) -> int:
         interrupted = False
         workflow_failed = False
 
+        def child_started(running_child: subprocess.Popen[bytes]) -> None:
+            nonlocal child
+            child = running_child
+
         def stop(*_: object) -> None:
             nonlocal interrupted
             interrupted = True
@@ -132,6 +148,9 @@ def run_workflow(dag_id: str, run_id: str | None = None) -> int:
         previous_handlers = {
             sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)
         }
+        global _child_started
+        previous_child_started = _child_started
+        _child_started = child_started
         try:
             for task in workflow.tasks:
                 command = _command_for(task, workflow, run_id)
@@ -168,9 +187,19 @@ def run_workflow(dag_id: str, run_id: str | None = None) -> int:
                     if attempt < workflow.retries and not interrupted:
                         time.sleep(workflow.retry_delay_seconds)
 
+                if interrupted:
+                    workflow_failed = True
+                    status = "cancelled"
+                    # A task that reports success after cancellation may have
+                    # completed just as the signal arrived. Continue once so
+                    # the next task can be recorded as skipped; a terminated
+                    # task ends the workflow immediately.
+                    if exit_code == 0:
+                        continue
+                    break
                 if exit_code:
                     workflow_failed = True
-                    status = "cancelled" if interrupted else "failed"
+                    status = "failed"
                     if not interrupted:
                         print(
                             f"Task {task.name} failed after {workflow.retries + 1} attempt(s); "
@@ -187,6 +216,7 @@ def run_workflow(dag_id: str, run_id: str | None = None) -> int:
             status = "failed"
             print(f"Workflow runner failed: {type(error).__name__}: {error}", file=sys.stderr)
         finally:
+            _child_started = previous_child_started
             for sig, handler in previous_handlers.items():
                 signal.signal(sig, handler)
             summary = {
