@@ -150,15 +150,29 @@ def extract(source: str | None, extract_all: bool, dag_id: str | None, run_id: s
 @click.option("--limit", type=int, default=500, help="Max rows to process per source")
 @click.option("--dag-id", help="Workflow ID retained in the audit schema")
 @click.option("--run-id", help="Workflow run ID")
+@click.option(
+    "--enrich-existing", is_flag=True, help="Enrich retained public listings from raw snapshots"
+)
 def transform(
     source: str | None,
     transform_all: bool,
     limit: int,
     dag_id: str | None,
     run_id: str | None,
+    enrich_existing: bool,
 ) -> None:
     """Transform extracted listings (parse, geocode, classify, dedup)."""
+    from korean_rental_etl.transform.pipeline import enrich_existing as enrich
     from korean_rental_etl.transform.pipeline import run
+
+    if enrich_existing:
+        try:
+            updated = enrich(source_name=source, source_id=None, limit=limit)
+            click.echo(f"  ✓ Enriched {updated} listings")
+        except Exception as e:
+            click.echo(f"  ✗ Error: {e}", err=True)
+            raise SystemExit(1) from e
+        return
 
     if not transform_all and not source:
         click.echo("Error: Please specify --source or --all", err=True)

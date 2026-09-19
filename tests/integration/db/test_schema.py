@@ -62,6 +62,36 @@ class TestSchema:
             assert "url" in columns
             assert "html_content" in columns
             assert "content_hash" in columns
+            assert "list_page_location" in columns
+            assert "list_meta" in columns
+
+    def test_detail_columns_have_planned_types_and_are_nullable(
+        self, test_conn: psycopg.Connection
+    ) -> None:
+        """Migration 005 adds nullable fields with the intended compact types."""
+        with test_conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT table_schema, table_name, column_name, data_type, character_maximum_length,
+                       numeric_precision, numeric_scale, is_nullable
+                FROM information_schema.columns
+                WHERE (table_schema, table_name) IN (('staging', 'listings_staging'), ('public', 'listings'))
+                  AND column_name IN ('bedrooms', 'bathrooms', 'size_sqft', 'property_type_raw')
+                ORDER BY table_schema, table_name, column_name
+                """
+            )
+            rows = cur.fetchall()
+        assert len(rows) == 8
+        for row in rows:
+            assert row[7] == "YES"
+            if row[2] in {"bedrooms", "bathrooms"}:
+                assert row[3] == "numeric"
+                assert (row[5], row[6]) == (3, 1)
+            elif row[2] == "size_sqft":
+                assert row[3] == "integer"
+            else:
+                assert row[3] == "character varying"
+                assert row[4] == 50
 
     def test_listings_staging_table(self, test_conn: psycopg.Connection) -> None:
         """Staging listings_staging table exists."""

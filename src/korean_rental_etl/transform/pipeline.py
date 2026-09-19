@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from korean_rental_etl.db.connection import get_cursor
@@ -89,14 +90,37 @@ def transform_row(
         logger.debug("Skipping row with no title_ko, body_ko, and raw_price")
         return None
 
-    # Normalize price
-    price_norm = normalize_price(parsed.get("raw_price", ""))
+    # List metadata is evidence captured alongside this detail snapshot. It is
+    # deliberately kept separate from parsed detail values for precedence and
+    # historical enrichment safety.
+    list_meta = raw_page.get("list_meta") or {}
+    fetched_at = raw_page.get("fetched_at")
+    if not isinstance(fetched_at, datetime):
+        fetched_at = None
+    explicit_location = parsed.get("explicit_raw_location")
+    raw_location = (
+        explicit_location
+        or list_meta.get("location")
+        or raw_page.get("list_page_location")
+        or parsed.get("raw_location", "")
+    )
+    if not isinstance(raw_location, str):
+        raw_location = ""
+    list_date = list_meta.get("post_date")
+    if not isinstance(list_date, str):
+        list_date = ""
 
-    # Normalize date
-    date_norm = normalize_date(parsed.get("raw_posted_at", ""))
+    # Normalize price and date. Detail evidence wins, then list evidence.
+    detail_price = parsed.get("raw_price", "")
+    raw_price = detail_price or list_meta.get("price", "") or ""
+    if not isinstance(raw_price, str):
+        raw_price = str(raw_price)
+    price_norm = normalize_price(raw_price)
+    raw_posted_at = parsed.get("raw_posted_at", "") or list_date or ""
+    date_norm = normalize_date(raw_posted_at, reference=fetched_at)
 
     # Normalize location
-    location_norm = normalize_location(parsed.get("raw_location", ""))
+    location_norm = normalize_location(raw_location)
 
     # Normalize contact
     contact_norm = normalize_contact(parsed.get("contact_block", ""))
@@ -105,6 +129,7 @@ def transform_row(
     category = classify(
         title_ko=parsed.get("title_ko", ""),
         body_ko=parsed.get("body_ko", ""),
+        property_type_raw=parsed.get("property_type_raw") or list_meta.get("category", ""),
     )
 
     # Geocode (non-fatal if fails)
@@ -130,9 +155,9 @@ def transform_row(
         "content_hash": parsed.get("content_hash", ""),
         "title_ko": parsed.get("title_ko", ""),
         "body_ko": parsed.get("body_ko", ""),
-        "raw_price": parsed.get("raw_price", ""),
-        "raw_location": parsed.get("raw_location", ""),
-        "raw_posted_at": parsed.get("raw_posted_at", ""),
+        "raw_price": raw_price,
+        "raw_location": raw_location,
+        "raw_posted_at": parsed.get("raw_posted_at", "") or list_date,
         "contact_block": parsed.get("contact_block", ""),
         "rent_monthly_usd": price_norm.get("rent_monthly_usd"),
         "deposit_usd": price_norm.get("deposit_usd"),
@@ -148,6 +173,10 @@ def transform_row(
         "kakao_id": contact_norm.get("kakao_id"),
         "email": contact_norm.get("email"),
         "category": category,
+        "bedrooms": parsed.get("bedrooms"),
+        "bathrooms": parsed.get("bathrooms"),
+        "size_sqft": parsed.get("size_sqft"),
+        "property_type_raw": parsed.get("property_type_raw"),
         "lat": lat,
         "lon": lon,
         "is_duplicate": False,
@@ -155,6 +184,98 @@ def transform_row(
     }
 
     return row
+
+
+def enrich_existing(
+    source_name: str | None = None,
+    source_id: int | None = None,
+    limit: int = 500,
+) -> int:
+    """Enrich existing public rows from retained, newest raw snapshots.
+
+    This path deliberately does not write staging rows or invoke the loader:
+    historical repair must not reactivate listings or run fuzzy deduplication.
+    Raw snapshots are selected with a tuple tie-breaker, then advanced by raw
+    page id so an invocation has bounded keyset pagination.
+    """
+    updated = 0
+    cursor_id = 0
+    while True:
+        with get_cursor() as cur:
+            clauses = ["l.id > %s"]
+            params: list[Any] = [cursor_id]
+            if source_id is not None:
+                clauses.append("l.source_id = %s")
+                params.append(source_id)
+            if source_name is not None:
+                clauses.append("s.name = %s")
+                params.append(source_name)
+            cur.execute(
+                f"""
+                SELECT l.id AS listing_id, l.source_id, l.url, s.name AS source_name,
+                       rp.id AS raw_id, rp.html_content, rp.fetched_at,
+                       rp.list_meta, rp.list_page_location
+                FROM public.listings l
+                JOIN public.sources s ON s.id = l.source_id
+                JOIN raw.scraped_pages rp
+                  ON rp.source_id = l.source_id AND rp.url = l.url
+                WHERE {" AND ".join(clauses)}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM raw.scraped_pages newer
+                      WHERE newer.source_id = rp.source_id
+                        AND newer.url = rp.url
+                        AND (newer.fetched_at, newer.id) > (rp.fetched_at, rp.id)
+                  )
+                ORDER BY l.id
+                LIMIT %s
+                """,
+                [*params, limit],
+            )
+            raw_rows: list[dict[str, Any]] = cur.fetchall()  # type: ignore[assignment]
+
+        if not raw_rows:
+            break
+        cursor_id = int(raw_rows[-1]["listing_id"])
+
+        for raw_page in raw_rows:
+            parser = _get_parser(str(raw_page["source_name"]))
+            if parser is None or not raw_page.get("html_content"):
+                continue
+            try:
+                parsed = parser.parse_detail(raw_page["html_content"], raw_page["url"])
+            except Exception as exc:
+                logger.warning("Enrichment parse error for %s: %s", raw_page["url"], exc)
+                continue
+            fetched_at = raw_page.get("fetched_at")
+            posted_raw = parsed.get("raw_posted_at", "")
+            date_norm = normalize_date(posted_raw, reference=fetched_at)
+            fields: dict[str, Any] = {
+                key: parsed.get(key)
+                for key in ("bedrooms", "bathrooms", "size_sqft", "property_type_raw")
+                if parsed.get(key) is not None
+            }
+            title = parsed.get("title_ko")
+            if title:
+                fields["title_ko"] = title
+            posted = date_norm.get("posted_at_utc")
+            if posted is not None:
+                fields["posted_at_utc"] = posted
+            if not fields:
+                continue
+            assignments = ", ".join(f"{key} = %s" for key in fields)
+            values = [*fields.values(), raw_page["listing_id"]]
+            with get_cursor() as cur:
+                cur.execute(
+                    f"""
+                    UPDATE public.listings
+                    SET {assignments}, updated_at = NOW()
+                    WHERE id = %s
+                    """,
+                    values,
+                )
+            updated += 1
+
+    return updated
 
 
 def run(
@@ -207,13 +328,20 @@ def run(
             unparsed = get_unparsed_pages(src_id, limit)
             logger.info("Found %d unparsed pages for %s", len(unparsed), src_name)
 
+            seen_listing_ids: set[str] = set()
             for raw_page in unparsed:
-                # Transform
+                # Raw pages are newest-first. Deduplicate alternate URLs for the
+                # same source listing before staging so an older snapshot cannot
+                # replace the content selected for this transform invocation.
                 row = transform_row(src_name, src_id, raw_page)
                 if not row:
                     rows_failed += 1
                     continue
-
+                source_listing_id = str(row.get("source_listing_id") or "")
+                if source_listing_id and source_listing_id in seen_listing_ids:
+                    continue
+                if source_listing_id:
+                    seen_listing_ids.add(source_listing_id)
                 batch_rows.append(row)
 
         # Get recent unloaded staging rows for fuzzy dedup

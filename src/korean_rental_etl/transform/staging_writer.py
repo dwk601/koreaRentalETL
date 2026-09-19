@@ -37,7 +37,8 @@ def insert_staging_row(row: dict) -> int | None:
                 rent_monthly_usd, deposit_usd, lease_type, currency_raw, price_raw_ko,
                 posted_at_utc, city, state_or_province, country, address_raw,
                 phone, kakao_id, email, category, geo_point,
-                is_duplicate, canonical_id
+                is_duplicate, canonical_id,
+                bedrooms, bathrooms, size_sqft, property_type_raw
             )
             VALUES (
                 %s, %s, %s, %s,
@@ -48,7 +49,8 @@ def insert_staging_row(row: dict) -> int | None:
                 CASE WHEN %s::float8 IS NOT NULL AND %s::float8 IS NOT NULL
                      THEN ST_SetSRID(ST_MakePoint(%s::float8, %s::float8), 4326)
                      ELSE NULL END,
-                %s, %s
+                %s, %s,
+                %s, %s, %s, %s
             )
             ON CONFLICT (source_id, source_listing_id) DO UPDATE SET
                 parsed_at = NOW(),
@@ -74,6 +76,10 @@ def insert_staging_row(row: dict) -> int | None:
                 email = EXCLUDED.email,
                 category = EXCLUDED.category,
                 geo_point = EXCLUDED.geo_point,
+                bedrooms = EXCLUDED.bedrooms,
+                bathrooms = EXCLUDED.bathrooms,
+                size_sqft = EXCLUDED.size_sqft,
+                property_type_raw = EXCLUDED.property_type_raw,
                 is_duplicate = EXCLUDED.is_duplicate,
                 canonical_id = EXCLUDED.canonical_id,
                 loaded_at = NULL
@@ -110,6 +116,10 @@ def insert_staging_row(row: dict) -> int | None:
                 lat,
                 row.get("is_duplicate", False),
                 row.get("canonical_id"),
+                row.get("bedrooms"),
+                row.get("bathrooms"),
+                row.get("size_sqft"),
+                row.get("property_type_raw"),
             ),
         )
         result = cur.fetchone()

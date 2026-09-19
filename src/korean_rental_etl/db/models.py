@@ -35,6 +35,8 @@ class ScrapedPage:
     html_content: str | None
     content_hash: str
     http_status: int | None
+    list_page_location: str | None
+    list_meta: dict[str, object] | None
     fetched_at: datetime
 
 
@@ -65,6 +67,10 @@ class Listing:
     kakao_id: str | None
     email: str | None
     category: str | None
+    bedrooms: Decimal | None
+    bathrooms: Decimal | None
+    size_sqft: int | None
+    property_type_raw: str | None
     is_canonical: bool
     is_active: bool
     created_at: datetime

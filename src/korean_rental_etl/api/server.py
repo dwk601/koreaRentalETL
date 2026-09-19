@@ -76,6 +76,10 @@ def build_listings_query(params: Mapping[str, str]) -> tuple[str, list[Any]]:
     if "source" in params and params["source"]:
         clauses.append("s.name = %s")
         values.append(params["source"])
+    if "bedrooms_min" in params and params["bedrooms_min"] != "":
+        bedrooms_min = _integer(params, "bedrooms_min", 0)
+        clauses.append("l.bedrooms IS NOT NULL AND l.bedrooms >= %s")
+        values.append(bedrooms_min)
 
     active_value = params.get("active") or "1"
     if active_value:

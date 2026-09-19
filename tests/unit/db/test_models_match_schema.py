@@ -42,6 +42,7 @@ def _dropped_columns(table: str) -> set[str]:
 
 def test_listing_dataclass_matches_live_columns() -> None:
     expected = _created_columns("public.listings") - _dropped_columns("public.listings")
+    expected.update({"bedrooms", "bathrooms", "size_sqft", "property_type_raw"})
     actual = {f.name for f in fields(Listing)}
     assert actual == expected
 

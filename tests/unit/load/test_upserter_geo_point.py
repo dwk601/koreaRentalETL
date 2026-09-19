@@ -181,11 +181,11 @@ def test_insert_placeholder_and_param_counts_stay_in_sync() -> None:
 
     column_names = [c.strip() for c in columns.split(",") if c.strip()]
     assert "geo_point" in column_names
-    # 22 target columns: 19 scalars + geo_point + the two literals (TRUE, NOW()).
-    assert len(column_names) == 22
-    # 24 binds: 19 scalars + geo_point + lon/lat twice.
-    assert values.count("%s") == 24
-    assert len(params) == 24
+    # 26 target columns: the original 22 plus four detail fields.
+    assert len(column_names) == 26
+    # 28 binds: the original 24 plus four detail fields.
+    assert values.count("%s") == 28
+    assert len(params) == 28
 
 
 def test_on_conflict_updates_geo_point() -> None:

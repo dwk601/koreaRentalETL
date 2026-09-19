@@ -358,12 +358,21 @@ class BaseScraper(ABC):
                     logger.warning("Failed to fetch detail %s: %s", url, e)
                     continue
 
+                post_date_json = (
+                    post_date.isoformat() if hasattr(post_date, "isoformat") else post_date
+                )
                 inserted = save(
                     source_id=self.source_id,
                     url=url,
                     html=detail.get("html", ""),
                     http_status=detail.get("status"),
                     list_page_location=listing.get("location", ""),
+                    list_meta={
+                        "post_date": post_date_json,
+                        "location": listing.get("location"),
+                        "category": listing.get("category"),
+                        "price": listing.get("price"),
+                    },
                 )
                 if inserted:
                     extracted += 1
