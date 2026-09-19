@@ -22,7 +22,7 @@ Daily cleanup
   -> purge raw pages after 90 days
 ```
 
-The lightweight `etl-runner` preserves the former Airflow workflow's task order, schedules, retries, timeouts, `dag_id`/`run_id` audit values, validation, persistent run history, task logs, overlap prevention, and optional SMTP notifications. It removes the Airflow webserver, scheduler, metadata PostgreSQL database, initialization container, and Airflow Python dependency.
+The lightweight `etl-runner` preserves the former Airflow workflow's task order, schedules, retries, timeouts, `dag_id`/`run_id` audit values, validation, overlap prevention, and scheduler output. It removes the Airflow webserver, scheduler, metadata PostgreSQL database, initialization container, and Airflow Python dependency.
 
 Business output is unchanged:
 
@@ -52,14 +52,15 @@ docker compose up -d --build
 docker compose ps
 ```
 
-The stack contains four services:
+The stack contains five services:
 
 - `postgres`: application database
 - `redis`: scraper cache and deduplication
 - `app-migrate`: one-shot idempotent SQL migration job
 - `scheduler`: Supercronic plus the Python ETL and workflow runner
+- `api`: read-only HTTP API for listings and ETL run records
 
-No service exposes a host port by default.
+The API is bound to loopback (`127.0.0.1:8080`) by default; the other services expose no host ports.
 
 ## Operate
 
@@ -73,20 +74,14 @@ docker compose exec scheduler etl-runner run korean_rental_full_etl
 docker compose exec scheduler etl-runner run korean_rental_cleanup
 ```
 
-### Inspect status, history, and logs
+### Inspect workflow output and ETL history
 
 ```bash
-docker compose exec scheduler etl-runner status
-docker compose exec scheduler etl-runner history --limit 20
 docker compose logs -f scheduler
+curl http://127.0.0.1:8080/runs
 ```
 
-Per-workflow logs and JSONL history persist in named volumes:
-
-- `/var/log/korean-rental-etl`
-- `/var/lib/korean-rental-etl/history.jsonl`
-
-Only one workflow can run at a time. A second overlapping invocation exits with code `75` instead of duplicating ETL work.
+`docker compose logs` shows workflow output. The `/runs` endpoint exposes ETL task history (extract/transform/load rows in `audit.etl_runs`), not workflow history. Only one workflow can run at a time; a second overlapping invocation exits with code `75` instead of duplicating ETL work.
 
 ### Schedules
 
@@ -97,18 +92,21 @@ Only one workflow can run at a time. A second overlapping invocation exits with 
 
 Schedules live in `scheduler/crontab`; workflow definitions live in `src/korean_rental_etl/scheduler/runner.py`.
 
-### Notifications
+### API
 
-Notifications are disabled unless both `SMTP_TO` and `SMTP_HOST` are set. Supported variables:
+The API is read-only and provides JSON responses:
 
-```dotenv
-SMTP_TO=admin@example.com
-SMTP_HOST=smtp.example.com
-SMTP_PORT=587
-SMTP_STARTTLS=true
-SMTP_USER=
-SMTP_PASSWORD=
-SMTP_FROM=ETL Alerts <alerts@example.com>
+- `GET /listings` — filter by `city`, `category`, source name (`source`), `active` (default `1`), text (`q`), `since` date, `limit` (maximum 200), and `offset`.
+- `GET /listings/{id}` — fetch one listing.
+- `GET /runs` — recent ETL task history, with an optional `limit` (maximum 200).
+- `GET /healthz` — database-backed health check.
+
+There is **no authentication**. The default `API_BIND_HOST=127.0.0.1` keeps the API on loopback; it must never face the public internet. Remote access is an explicit opt-in: point `API_BIND_HOST` at an appropriate Tailscale or trusted LAN address and protect that private network yourself. `API_PORT` controls the host port (the container listens on port 8080).
+
+The API appends PostgreSQL's `default_transaction_read_only=on` option to its connection string while using the ETL credentials. This is a guardrail, not a permission boundary: a compromised process or a database superuser could turn it off. No write endpoints are provided.
+
+```bash
+curl 'http://127.0.0.1:8080/listings?city=Irvine&limit=5'
 ```
 
 ### Individual ETL commands
@@ -131,11 +129,13 @@ docker compose exec scheduler korean-rental-etl validate --run-id <run-id>
 | `NOMINATIM_USER_AGENT` | No | project default | Geocoder identification |
 | `NOMINATIM_RATE_LIMIT_PER_SEC` | No | `1` | Geocoder request rate |
 | `DOWNLOAD_DELAY_SEC` | No | `2.0` | Delay between scraper requests |
-| `CONCURRENT_REQUESTS` | No | `2` | Scraper concurrency |
 | `MAX_RETRIES` | No | `3` | Scraper retry count |
 | `EXTRACT_CUTOFF_DAYS` | No | `30` | Listing history window |
 
-See `.env.example` for the complete list. Airflow-specific passwords, hostnames, and SMTP names are no longer used.
+| `API_BIND_HOST` | No | `127.0.0.1` | Host address for the API port mapping; keep loopback unless private remote access is explicitly intended |
+| `API_PORT` | No | `8080` | Host port mapped to the API |
+
+See `.env.example` for the complete list. Airflow-specific passwords and hostnames are no longer used.
 
 ## Development
 
