@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
+from typing import Any, cast
 
 from korean_rental_etl.db.connection import get_cursor
 
 logger = logging.getLogger(__name__)
 
 
-def insert_staging_row(row: dict) -> int | None:
+def insert_staging_row(row: dict[str, Any]) -> int | None:
     """Insert a transformed row into staging.listings_staging.
 
     Uses ON CONFLICT to handle re-parses of the same (source_id, source_listing_id).
@@ -123,7 +124,7 @@ def insert_staging_row(row: dict) -> int | None:
             ),
         )
         result = cur.fetchone()
-        row_id = result["id"] if result else None
+        row_id = cast("dict[str, Any]", result)["id"] if result else None
 
     if row_id:
         logger.debug(
@@ -135,7 +136,7 @@ def insert_staging_row(row: dict) -> int | None:
     return row_id
 
 
-def get_recent_unloaded(source_id: int | None = None, days: int = 7) -> list[dict]:
+def get_recent_unloaded(source_id: int | None = None, days: int = 7) -> list[dict[str, Any]]:
     """Get recent unloaded staging rows for fuzzy dedup.
 
     Args:

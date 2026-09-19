@@ -1,6 +1,7 @@
 """Korean Rental ETL - Command Line Interface."""
 
 import time
+from typing import Any, cast
 
 import click
 
@@ -21,7 +22,8 @@ def source_registry_errors() -> list[str]:
     configured = {source.name for source in active_sources(load_sources())}
     with get_cursor() as cur:
         cur.execute("SELECT name FROM public.sources WHERE is_active = TRUE")
-        database = {str(row["name"]) for row in cur.fetchall()}
+        rows = cast("list[dict[str, Any]]", cur.fetchall())
+        database = {str(row["name"]) for row in rows}
     return registry_errors(
         configured,
         set(ScraperFactory.available_sources()),

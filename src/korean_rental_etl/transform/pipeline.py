@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from korean_rental_etl.db.connection import get_cursor
 from korean_rental_etl.extract.raw_writer import get_unparsed_pages
@@ -57,7 +57,7 @@ def get_source_id_by_name(source_name: str) -> int:
         result = cur.fetchone()
         if not result:
             raise ValueError(f"Source not found: {source_name}")
-        return int(result["id"])
+        return int(cast("dict[str, Any]", result)["id"])
 
 
 def transform_row(
@@ -306,7 +306,8 @@ def run(
         # Get all active sources
         with get_cursor() as cur:
             cur.execute("SELECT id, name FROM public.sources WHERE is_active = TRUE")
-            sources_to_process = [(row["name"], row["id"]) for row in cur.fetchall()]
+            rows = cast("list[dict[str, Any]]", cur.fetchall())
+            sources_to_process = [(row["name"], row["id"]) for row in rows]
 
     # Start audit run
     run_db_id = start_run(
@@ -425,8 +426,9 @@ def run(
                     """,
                     params,
                 )
+                key_rows = cast("list[dict[str, Any]]", cur.fetchall())
                 key_to_id: dict[tuple[int, str], int] = {
-                    (r["source_id"], r["source_listing_id"]): r["id"] for r in cur.fetchall()
+                    (r["source_id"], r["source_listing_id"]): r["id"] for r in key_rows
                 }
                 # UPDATE per duplicate
                 for dup_key, canonical_key in intra_batch_refs:
