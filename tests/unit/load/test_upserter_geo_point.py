@@ -122,3 +122,77 @@ def test_upsert_batch_still_accepts_lat_lon_rows() -> None:
 
 def test_upsert_batch_empty_rows_is_noop() -> None:
     assert upserter.upsert_batch([], run_db_id=1) == (0, 0, [])
+
+
+def _execute_upsert(row: dict[str, Any]) -> tuple[str, tuple[Any, ...]]:
+    """Run one row through upsert_batch and return the INSERT (sql, params)."""
+    insert_cursor = MagicMock()
+    insert_cursor.fetchone.return_value = {"id": 5}
+    conn = MagicMock()
+    conn.cursor.return_value = _cm(insert_cursor)
+
+    with (
+        patch.object(upserter, "get_connection", return_value=_cm(conn)),
+        patch.object(upserter, "get_cursor", return_value=_cm(MagicMock())),
+    ):
+        upserted, failed, _ids = upserter.upsert_batch([row], run_db_id=1)
+
+    assert (upserted, failed) == (1, 0)
+    sql, params = insert_cursor.execute.call_args.args
+    return " ".join(sql.split()), params
+
+
+def test_staging_geometry_wins_over_lat_lon() -> None:
+    """COALESCE must try the staging geometry first, then fall back to lat/lon."""
+    sql, params = _execute_upsert(
+        {
+            "id": 1,
+            "source_id": 1,
+            "source_listing_id": "1",
+            "geo_point": EWKB_POINT,
+            "lat": 34.05,
+            "lon": -118.25,
+        }
+    )
+
+    coalesce = sql[sql.index("COALESCE") : sql.index("TRUE, NOW()")]
+    # The geometry placeholder precedes the ST_MakePoint fallback inside COALESCE.
+    assert coalesce.index("%s::geometry") < coalesce.index("ST_MakePoint")
+
+    # geo_point is passed immediately before the four lon/lat placeholders.
+    assert params[-5:] == (EWKB_POINT, -118.25, 34.05, -118.25, 34.05)
+
+
+def test_geo_point_absent_leaves_geometry_arm_null() -> None:
+    """Rows without any coordinates must still bind a NULL geometry, not shift params."""
+    _sql, params = _execute_upsert({"id": 1, "source_id": 1, "source_listing_id": "1"})
+
+    assert params[-5:] == (None, None, None, None, None)
+
+
+def test_insert_placeholder_and_param_counts_stay_in_sync() -> None:
+    """Adding the geometry placeholder must not desync columns/placeholders/params."""
+    sql, params = _execute_upsert(
+        {"id": 1, "source_id": 1, "source_listing_id": "1", "geo_point": EWKB_POINT}
+    )
+
+    columns = sql[sql.index("public.listings (") + len("public.listings (") : sql.index(") VALUES")]
+    values = sql[sql.index(") VALUES") : sql.index("ON CONFLICT")]
+
+    column_names = [c.strip() for c in columns.split(",") if c.strip()]
+    assert "geo_point" in column_names
+    # 22 target columns: 19 scalars + geo_point + the two literals (TRUE, NOW()).
+    assert len(column_names) == 22
+    # 24 binds: 19 scalars + geo_point + lon/lat twice.
+    assert values.count("%s") == 24
+    assert len(params) == 24
+
+
+def test_on_conflict_updates_geo_point() -> None:
+    """Re-seen listings must refresh geo_point, not keep a stale/NULL geometry."""
+    sql, _params = _execute_upsert(
+        {"id": 1, "source_id": 1, "source_listing_id": "1", "geo_point": EWKB_POINT}
+    )
+
+    update_clause = sql[sql.index("DO UPDATE SET") :]
+    assert "geo_point = EXCLUDED.geo_point" in update_clause
