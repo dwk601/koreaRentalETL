@@ -133,11 +133,14 @@ def _serialize_row(row: Mapping[str, Any]) -> dict[str, Any]:
         for key, value in row.items()
         if key not in {"geo_point", "geo_lat", "geo_lon"}
     }
-    lat = row.get("geo_lat")
-    lon = row.get("geo_lon")
-    result["geo_point"] = (
-        None if lat is None or lon is None else {"lat": _json_value(lat), "lon": _json_value(lon)}
-    )
+    if "geo_lat" in row or "geo_lon" in row:
+        lat = row.get("geo_lat")
+        lon = row.get("geo_lon")
+        result["geo_point"] = (
+            None
+            if lat is None or lon is None
+            else {"lat": _json_value(lat), "lon": _json_value(lon)}
+        )
     return result
 
 
