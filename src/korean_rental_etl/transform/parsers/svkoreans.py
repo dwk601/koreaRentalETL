@@ -21,6 +21,9 @@ from bs4 import BeautifulSoup, Tag
 
 from korean_rental_etl.transform.parsers._common import (
     compute_content_hash,
+    extract_body_text,
+    extract_dwelling_features,
+    extract_price_fallback,
     extract_text,
 )
 from korean_rental_etl.transform.parsers.base_parser import BaseParser
@@ -41,30 +44,26 @@ def _parse_meta_table(container: Tag | None) -> dict[str, str]:
             if len(cells) < 2:
                 continue
             label = extract_text(cells[0])
+            if not isinstance(label, str):
+                continue
             # Value cell starts with a <span class="na-bar"></span> separator;
             # strip it before reading the text.
             value_cell = cells[1]
             for sep in value_cell.find_all("span", class_="na-bar"):
                 sep.extract()
             value = extract_text(value_cell)
-            if label:
+            if label and isinstance(value, str):
                 meta[label] = value
     return meta
 
 
 def _extract_description(content_el: Tag | None) -> str:
-    """Return the listing description from #bo_v_con as multi-line text."""
+    """Return only the listing description, preserving p/br/div boundaries."""
     if not content_el:
         return ""
-    clone = BeautifulSoup(str(content_el), "html.parser")
-    # If any tables snuck in (defensive), drop them.
-    for table in clone.find_all("table"):
+    for table in content_el.find_all("table"):
         table.decompose()
-    for br in clone.find_all("br"):
-        br.replace_with("\n")
-    text = clone.get_text("\n", strip=True)
-    # Collapse 3+ blank lines but preserve paragraph breaks.
-    return re.sub(r"\n{3,}", "\n\n", text)
+    return extract_body_text(content_el, [".view-content", "#bo_v_con"])
 
 
 class SVKoreansParser(BaseParser):
@@ -92,7 +91,8 @@ class SVKoreansParser(BaseParser):
         raw_posted_at = ""
         time_el = soup.select_one("#bo_v_info time[datetime]")
         if time_el:
-            raw_posted_at = time_el.get("datetime") or extract_text(time_el)
+            datetime_attr = time_el.get("datetime")
+            raw_posted_at = datetime_attr if isinstance(datetime_attr, str) else extract_text(time_el)
         else:
             raw_posted_at = extract_text(soup.select_one("#bo_v_info time"))
 
@@ -102,6 +102,14 @@ class SVKoreansParser(BaseParser):
 
         raw_price = meta.get("가격", "")
         raw_location = meta.get("지역/위치", "") or meta.get("위치", "")
+        property_type_raw = extract_text(soup.select_one("#bo_v header .text-muted"))
+        if property_type_raw.endswith("분류"):
+            property_type_raw = property_type_raw[: -len("분류")].strip()
+        if raw_price == "0":
+            raw_price = ""
+        if not raw_price:
+            raw_price = extract_price_fallback(body_ko)
+        features = extract_dwelling_features(f"{title_ko}\n{body_ko}")
 
         # Compose contact_block from phone + email when present.
         contact_parts = []
@@ -118,8 +126,13 @@ class SVKoreansParser(BaseParser):
             "body_ko": body_ko,
             "raw_price": raw_price,
             "raw_location": raw_location,
+            "explicit_raw_location": raw_location if meta.get("지역/위치") or meta.get("위치") else None,
             "raw_posted_at": raw_posted_at,
             "contact_block": contact_block,
+            "bedrooms": features["bedrooms"],
+            "bathrooms": features["bathrooms"],
+            "size_sqft": features["size_sqft"],
+            "property_type_raw": property_type_raw or None,
             "source_listing_id": source_listing_id,
             "url": url,
             "content_hash": compute_content_hash(html),

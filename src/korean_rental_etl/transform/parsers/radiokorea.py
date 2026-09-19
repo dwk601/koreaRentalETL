@@ -10,7 +10,9 @@ from bs4 import BeautifulSoup
 from korean_rental_etl.transform.parsers._common import (
     compute_content_hash,
     extract_body_text,
+    extract_dwelling_features,
     extract_labelled_field,
+    extract_price_fallback,
     extract_text,
     extract_text_first_match,
     infer_location,
@@ -36,6 +38,7 @@ class RadiokoreaParser(BaseParser):
 
         # Title extraction with fallbacks
         title_selectors = [
+            ".listing-meta .listing-line:first-child .listing-left",
             ".realestate_over h1",
             "#contents-left-center h1",
             ".realestate_view h1",
@@ -51,42 +54,44 @@ class RadiokoreaParser(BaseParser):
                 title_ko = title_ko[: -len(sfx)].strip()
 
         # Body extraction with fallbacks
-        body_selectors = [
-            ".realestate_over",
-            "#contents-left-center",
-            ".realestate_view .view_content",
-        ]
+        body_selectors = ["#writeContents", ".realestate_view .view_content", ".realestate_over", "#contents-left-center"]
         body_ko = extract_body_text(soup, body_selectors)
         if not body_ko:
             body_el = soup.find("body")
             body_ko = extract_text(body_el) if body_el else ""
 
-        # Extract labelled fields from body text
-        labelled_location = extract_labelled_field(body_ko, ["위치", "Location"])
-        raw_location = infer_location(title_ko, body_ko, labelled_location)
-        raw_price = "\n".join(
-            [
-                extract_labelled_field(body_ko, ["월세"]),
-                extract_labelled_field(body_ko, ["보증금"]),
-                extract_labelled_field(body_ko, ["전세"]),
-                extract_labelled_field(body_ko, ["Rent"]),
-            ]
-        ).strip()
-        raw_price = "\n".join(line for line in raw_price.split("\n") if line)
+        # Structured listing metadata is authoritative over navigation/ads.
+        meta = soup.select_one(".listing-meta")
+        meta_lines = meta.select(".listing-line") if meta else []
+        raw_price = extract_text(meta_lines[0].select_one(".listing-right")) if meta_lines else ""
+        raw_location = extract_text(meta_lines[1].select_one(".listing-left")) if len(meta_lines) > 1 else ""
+        property_type_raw = extract_text(meta_lines[1].select_one(".listing-right")) if len(meta_lines) > 1 else ""
+        if not raw_price:
+            raw_price = extract_labelled_field(body_ko, ["월세", "렌트", "Rent"])
+        if not raw_price:
+            raw_price = extract_price_fallback(body_ko)
+        if not raw_location:
+            labelled_location = extract_labelled_field(body_ko, ["위치", "주소", "Location"])
+            raw_location = infer_location(title_ko, body_ko, labelled_location)
 
-        # Date from body text
         raw_posted_at = extract_labelled_field(body_ko, ["작성일", "Posted", "Date"])
-
-        # Contact from labelled field
-        contact_block = extract_labelled_field(body_ko, ["연락처", "이메일", "카카오", "Contact"])
+        contact_block = extract_text(soup.select_one(".agent_box"))
+        if not contact_block:
+            contact_block = extract_labelled_field(body_ko, ["연락처", "이메일", "카카오", "Contact"])
+        features = extract_dwelling_features(f"{title_ko}\n{body_ko}")
 
         return {
             "title_ko": title_ko,
             "body_ko": body_ko,
             "raw_price": raw_price,
             "raw_location": raw_location,
+            "explicit_raw_location": raw_location if meta_lines and len(meta_lines) > 1 else None,
             "raw_posted_at": raw_posted_at,
             "contact_block": contact_block,
+            "bedrooms": features["bedrooms"],
+            "bathrooms": features["bathrooms"],
+            "size_sqft": features["size_sqft"],
+            "property_type_raw": property_type_raw or None,
             "source_listing_id": source_listing_id,
             "url": url,
             "content_hash": compute_content_hash(html),

@@ -33,7 +33,7 @@ def extract_phone(text: str) -> str | None:
     """Extract US/Korean phone numbers from text."""
     patterns = [
         r"(\d{3}-\d{3}-\d{4})",  # 213-555-1234
-        r"(\(\d{3}\)\s*\d{3}-\d{4})",  # (213) 555-1234
+        r"(\(?\d{3}\)?\s*\d{3}-\d{4})",  # (213) 555-1234 / 858) 429-8850
         r"(\d{3}\.\d{3}\.\d{4})",  # 213.555.1234
         r"(\d{10,11})",  # 01012345678
     ]
@@ -47,7 +47,7 @@ def extract_phone(text: str) -> str | None:
 def extract_kakao(text: str) -> str | None:
     """Extract KakaoTalk ID from text."""
     patterns = [
-        r"(?:카카오|kakao)[:\s]*([a-zA-Z0-9_\-]+)",
+        r"(?:카카오(?:톡)?|kakao)[:\s]*([a-zA-Z0-9_\-]+)",
         r"(?:카톡|katok)[:\s]*([a-zA-Z0-9_\-]+)",
     ]
     for pattern in patterns:
