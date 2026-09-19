@@ -283,7 +283,9 @@ def test_signal_during_run_marks_cancelled_and_skips_later_tasks(state_dir, monk
     assert commands == ["first"], "no retry and no later task after an interrupt"
     summary = _summary(capsys)
     assert summary["status"] == "cancelled"
-    assert [task["name"] for task in summary["tasks"]] == ["first", "first"]
+    # Only the interrupted task may appear; "second" was never reached. The number
+    # of records is asserted separately in the fabrication regression test below.
+    assert {task["name"] for task in summary["tasks"]} == {"first"}
 
 
 def test_summary_does_not_fabricate_attempts_for_tasks_that_never_ran(
@@ -316,6 +318,38 @@ def test_summary_does_not_fabricate_attempts_for_tasks_that_never_ran(
     summary = _summary(capsys)
     assert len(launched) == 1
     assert summary["tasks"] == [{"name": "cleanup", "attempt": 1, "exit_code": 2}]
+
+
+def test_summary_does_not_fabricate_a_second_attempt_after_an_interrupt(
+    state_dir, monkeypatch, capsys
+):
+    """WORKER-BUG: an interrupt still reports a retry that was never launched.
+
+    a91ed88 fixed the run-budget half of the fabrication but kept an explicit
+    ``or interrupted`` carve-out, so a task that runs exactly once and is killed
+    by SIGTERM is recorded twice: attempt 1 and a phantom attempt 2, both with
+    exit_code 143. One process starts, so exactly one attempt record is correct.
+
+    This is the same defect class as the 124 case: the summary is the only
+    workflow-level history, so an invented attempt overstates how much work ran.
+    The earlier pass asserted the duplicate as expected output; that assertion
+    was wrong and has been removed.
+    """
+    workflow = _workflow(monkeypatch, runner.Task("first", ("first",)), retries=1)
+    launched: list[list[str]] = []
+
+    def fake_run(command, timeout):
+        launched.append(command)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return None, 143
+
+    monkeypatch.setattr(runner, "_run_task", fake_run)
+
+    assert runner.run_workflow(workflow.dag_id, "interrupted-once") == 1
+    summary = _summary(capsys)
+    assert len(launched) == 1, "exactly one process is started"
+    assert summary["status"] == "cancelled"
+    assert summary["tasks"] == [{"name": "first", "attempt": 1, "exit_code": 143}]
 
 
 def test_signal_handlers_are_restored_after_a_run(state_dir, monkeypatch, capsys):
