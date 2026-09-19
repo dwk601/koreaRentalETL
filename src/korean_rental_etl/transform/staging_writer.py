@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 
-from psycopg.types.json import Json
-
 from korean_rental_etl.db.connection import get_cursor
 
 logger = logging.getLogger(__name__)
@@ -21,8 +19,7 @@ def insert_staging_row(row: dict) -> int | None:
              title_ko, body_ko, raw_price, raw_location, raw_posted_at, contact_block,
              rent_monthly_usd, deposit_usd, lease_type, currency_raw, price_raw_ko,
              posted_at_utc, city, state_or_province, country, address_raw,
-             phone, kakao_id, email, category, lat, lon, is_duplicate, duplicate_of,
-             canonical_id, errors.
+             phone, kakao_id, email, category, lat, lon, is_duplicate, canonical_id.
 
     Returns:
         The new/updated row id, or None if already present.
@@ -40,7 +37,7 @@ def insert_staging_row(row: dict) -> int | None:
                 rent_monthly_usd, deposit_usd, lease_type, currency_raw, price_raw_ko,
                 posted_at_utc, city, state_or_province, country, address_raw,
                 phone, kakao_id, email, category, geo_point,
-                is_duplicate, duplicate_of, canonical_id, errors
+                is_duplicate, canonical_id
             )
             VALUES (
                 %s, %s, %s, %s,
@@ -51,7 +48,7 @@ def insert_staging_row(row: dict) -> int | None:
                 CASE WHEN %s::float8 IS NOT NULL AND %s::float8 IS NOT NULL
                      THEN ST_SetSRID(ST_MakePoint(%s::float8, %s::float8), 4326)
                      ELSE NULL END,
-                %s, %s, %s, %s
+                %s, %s
             )
             ON CONFLICT (source_id, source_listing_id) DO UPDATE SET
                 parsed_at = NOW(),
@@ -78,9 +75,8 @@ def insert_staging_row(row: dict) -> int | None:
                 category = EXCLUDED.category,
                 geo_point = EXCLUDED.geo_point,
                 is_duplicate = EXCLUDED.is_duplicate,
-                duplicate_of = EXCLUDED.duplicate_of,
                 canonical_id = EXCLUDED.canonical_id,
-                errors = EXCLUDED.errors
+                loaded_at = NULL
             RETURNING id
             """,
             (
@@ -113,9 +109,7 @@ def insert_staging_row(row: dict) -> int | None:
                 lon,
                 lat,
                 row.get("is_duplicate", False),
-                row.get("duplicate_of"),
                 row.get("canonical_id"),
-                Json(row.get("errors") or {}),
             ),
         )
         result = cur.fetchone()

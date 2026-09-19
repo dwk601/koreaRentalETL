@@ -50,9 +50,7 @@ class TestUpserterIntegration:
             "lat": 37.55,
             "lon": 126.92,
             "is_duplicate": False,
-            "duplicate_of": None,
             "canonical_id": None,
-            "errors": {},
         }
 
     def test_upsert_batch_inserts_new_listings(self, test_conn: psycopg.Connection):

@@ -78,51 +78,6 @@ def mark(source_name: str, url: str, ttl_sec: int = DEFAULT_TTL_SEC) -> None:
     logger.debug("Marked URL seen: source=%s url=%s", source_name, url)
 
 
-def mark_batch(source_name: str, urls: list[str], ttl_sec: int = DEFAULT_TTL_SEC) -> int:
-    """Mark multiple URLs as seen for a source.
-
-    Args:
-        source_name: Name of the source.
-        urls: List of URLs to mark.
-        ttl_sec: TTL in seconds for the set.
-
-    Returns:
-        Number of newly added URLs.
-    """
-    if not urls:
-        return 0
-    client = get_redis_client()
-    key = _key(source_name)
-    added: int = client.sadd(key, *urls)  # type: ignore[assignment]
-    client.expire(key, ttl_sec)
-    logger.debug("Batch marked %d new URLs for source=%s", added, source_name)
-    return added
-
-
-def count(source_name: str) -> int:
-    """Count seen URLs for a source.
-
-    Args:
-        source_name: Name of the source.
-
-    Returns:
-        Number of URLs in the set.
-    """
-    client = get_redis_client()
-    return int(client.scard(_key(source_name)))  # type: ignore[arg-type]
-
-
-def clear(source_name: str) -> None:
-    """Clear all seen URLs for a source.
-
-    Args:
-        source_name: Name of the source.
-    """
-    client = get_redis_client()
-    client.delete(_key(source_name))
-    logger.info("Cleared seen URLs for source=%s", source_name)
-
-
 def test_connection() -> bool:
     """Test Redis connectivity.
 

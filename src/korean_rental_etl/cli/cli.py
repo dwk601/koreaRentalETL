@@ -123,6 +123,7 @@ def extract(source: str | None, extract_all: bool, dag_id: str | None, run_id: s
             click.echo(f"Error: {e}", err=True)
             raise SystemExit(1) from e
 
+    failures: list[tuple[str, Exception]] = []
     for src_config in sources_to_extract:
         try:
             click.echo(f"Extracting from {src_config.name}...")
@@ -136,8 +137,11 @@ def extract(source: str | None, extract_all: bool, dag_id: str | None, run_id: s
                 f"elapsed_seconds={elapsed:.1f}"
             )
         except Exception as e:
-            click.echo(f"  ✗ Error: {e}", err=True)
-            raise SystemExit(1) from e
+            failures.append((src_config.name, e))
+            click.echo(f"  ✗ {src_config.name}: Error: {e}", err=True)
+
+    if failures:
+        raise SystemExit(1)
 
 
 @main.command()

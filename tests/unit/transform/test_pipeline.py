@@ -40,7 +40,8 @@ class TestTransformRow:
                 assert result is not None
                 assert result["title_ko"] == "[LA] 테스트 아파트"
                 assert result["rent_monthly_usd"] == 1500.00
-                assert result["city"] in ("La", "Los Angeles")  # Normalizer may match "la"
+                assert result["city"] == "La"
+                mock_geocode.assert_called_once_with(address_raw="La", city=None, country="US")
                 assert result["category"] == "apartment"
                 assert result["lat"] == 34.05
                 assert result["lon"] == -118.25

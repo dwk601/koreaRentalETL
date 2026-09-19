@@ -47,9 +47,7 @@ class Listing:
     source_listing_id: str
     url: str
     title_ko: str | None
-    title_en: str | None
     body_ko: str | None
-    body_en: str | None
     rent_monthly_usd: Decimal | None
     deposit_usd: Decimal | None
     lease_type: str | None
@@ -62,12 +60,12 @@ class Listing:
     state_or_province: str | None
     country: str | None
     address_raw: str | None
+    geo_point: object | None
     phone: str | None
     kakao_id: str | None
     email: str | None
     category: str | None
     is_canonical: bool
-    duplicate_count: int
     is_active: bool
     created_at: datetime
     updated_at: datetime

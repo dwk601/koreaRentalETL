@@ -50,9 +50,7 @@ class TestE2ELoadIntegration:
             "lat": 37.55,
             "lon": 126.92,
             "is_duplicate": False,
-            "duplicate_of": None,
             "canonical_id": None,
-            "errors": {},
         }
 
     def test_full_load_roundtrip(self, test_conn: psycopg.Connection):

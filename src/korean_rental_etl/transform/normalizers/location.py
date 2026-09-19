@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -101,24 +102,28 @@ def normalize_location(raw_location: str) -> dict[str, Any]:
             "state_or_province": None,
             "country": None,
             "address_raw": raw_location,
+            "city_matched": False,
         }
 
     city: str | None = None
     state: str | None = None
+    city_matched = False
     country = "US"  # Default assumption for Korean community boards
 
     text = raw_location.lower()
 
     # Detect state
     for key, value in STATES.items():
-        if key in text:
+        if re.search(rf"\b{re.escape(key)}\b", text, re.IGNORECASE):
             state = value
             break
 
     # Detect city
     for c in US_CITIES:
-        if c.lower() in text:
+        pattern = rf"\b{re.escape(c)}\b" if c.isascii() else re.escape(c)
+        if re.search(pattern, raw_location, re.IGNORECASE):
             city = c.title()
+            city_matched = True
             break
 
     # Detect Korean cities
@@ -126,6 +131,7 @@ def normalize_location(raw_location: str) -> dict[str, Any]:
         for c in KR_CITIES:
             if c in raw_location:
                 city = c
+                city_matched = True
                 country = "KR"
                 state = None
                 break
@@ -139,4 +145,5 @@ def normalize_location(raw_location: str) -> dict[str, Any]:
         "state_or_province": state,
         "country": country,
         "address_raw": raw_location,
+        "city_matched": city_matched,
     }

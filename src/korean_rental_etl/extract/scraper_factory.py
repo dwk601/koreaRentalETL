@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 from korean_rental_etl.extract.scrapers.gtksa import GtksaScraper
@@ -52,6 +53,7 @@ class ScraperFactory:
         return scraper_class(
             source_id=source_id,
             download_delay_sec=source_config.download_delay_sec,
+            max_retries=int(os.environ.get("MAX_RETRIES", "3")),
         )  # type: ignore[return-value]
 
     @classmethod

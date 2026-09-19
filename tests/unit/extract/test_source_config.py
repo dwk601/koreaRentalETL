@@ -41,7 +41,6 @@ class TestSourceConfig:
         cfg = SourceConfig(name="test", url="https://example.com")
         assert cfg.fetcher == "Fetcher"
         assert cfg.download_delay_sec == 2.0
-        assert cfg.concurrent_requests == 1
         assert cfg.status == "active"
 
 
@@ -117,7 +116,6 @@ sources:
     fetcher: StealthyFetcher
     schedule: "0 */6 * * *"
     download_delay_sec: 2.0
-    concurrent_requests: 1
     status: active
     description: "SV Korean community"
 """
