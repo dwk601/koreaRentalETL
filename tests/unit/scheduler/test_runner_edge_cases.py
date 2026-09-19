@@ -12,6 +12,8 @@ import os
 import signal
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -323,17 +325,13 @@ def test_summary_does_not_fabricate_attempts_for_tasks_that_never_ran(
 def test_summary_does_not_fabricate_a_second_attempt_after_an_interrupt(
     state_dir, monkeypatch, capsys
 ):
-    """WORKER-BUG: an interrupt still reports a retry that was never launched.
+    """Regression for dde1b06: one launched process yields exactly one record.
 
-    a91ed88 fixed the run-budget half of the fabrication but kept an explicit
-    ``or interrupted`` carve-out, so a task that runs exactly once and is killed
-    by SIGTERM is recorded twice: attempt 1 and a phantom attempt 2, both with
-    exit_code 143. One process starts, so exactly one attempt record is correct.
-
-    This is the same defect class as the 124 case: the summary is the only
-    workflow-level history, so an invented attempt overstates how much work ran.
-    The earlier pass asserted the duplicate as expected output; that assertion
-    was wrong and has been removed.
+    a91ed88 fixed only the run-budget half of the fabrication and kept an
+    explicit ``or interrupted`` carve-out, so a task that ran exactly once and
+    was killed by SIGTERM was recorded twice (attempt 1 and a phantom attempt 2,
+    both exit_code 143). dde1b06 dropped the carve-out. The summary is the only
+    workflow-level history, so an invented attempt overstates work performed.
     """
     workflow = _workflow(monkeypatch, runner.Task("first", ("first",)), retries=1)
     launched: list[list[str]] = []
@@ -350,6 +348,90 @@ def test_summary_does_not_fabricate_a_second_attempt_after_an_interrupt(
     assert len(launched) == 1, "exactly one process is started"
     assert summary["status"] == "cancelled"
     assert summary["tasks"] == [{"name": "first", "attempt": 1, "exit_code": 143}]
+
+
+def test_task_never_launched_under_interrupt_is_recorded_once_despite_retries(
+    state_dir, monkeypatch, capsys
+):
+    """Companion to the above: the *not yet started* task must not repeat either.
+
+    The interrupt lands while "first" runs, so "second" never launches a single
+    process. With retries=2 the skip branch is reachable three times; the
+    ``attempt == 0`` guard plus ``break`` must collapse that into one 143
+    record. Without the guard the summary grows one phantom attempt per retry.
+    """
+    workflow = _workflow(
+        monkeypatch,
+        runner.Task("first", ("first",)),
+        runner.Task("second", ("second",)),
+        retries=2,
+    )
+    launched: list[str] = []
+
+    def fake_run(command, timeout):
+        launched.append(command[0])
+        os.kill(os.getpid(), signal.SIGTERM)
+        return None, 0  # exits cleanly, but the run was cancelled
+
+    monkeypatch.setattr(runner, "_run_task", fake_run)
+
+    assert runner.run_workflow(workflow.dag_id, "interrupt-before-second") == 1
+    assert launched == ["first"], "second must never start"
+    summary = _summary(capsys)
+    second = [task for task in summary["tasks"] if task["name"] == "second"]
+    assert second == [{"name": "second", "attempt": 1, "exit_code": 143}]
+
+
+def test_sigterm_terminates_the_in_flight_child_and_cancels_the_run(state_dir, monkeypatch):
+    """WORKER-BUG: the signal handler can never see the running process.
+
+    ``run_workflow`` binds ``child`` only from the *return value* of
+    ``_run_task`` (runner.py:155), but ``_run_task`` creates the Popen itself and
+    returns only after ``wait()`` finishes. So for the whole window in which a
+    child is actually running, the handler's ``child`` is still None (or the
+    previous task's already-exited process) and ``_stop_process`` is a no-op.
+
+    Consequences, both reproduced here with a real subprocess:
+      * SIGTERM does not stop the running task - it runs to completion;
+      * because that task then exits 0, the run is reported "success" with exit
+        code 0 even though cancellation was requested.
+
+    Uses the real ``_run_task`` on purpose: a monkeypatched ``_run_task`` hides
+    this defect entirely, which is why earlier passes missed it.
+    """
+    sleep_seconds = 3.0
+    workflow = _workflow(
+        monkeypatch,
+        runner.Task("first", (sys.executable, "-c", f"import time; time.sleep({sleep_seconds})")),
+        retries=0,
+    )
+    seen: list[object] = []
+    real_stop = runner._stop_process
+
+    def recording_stop(child):
+        seen.append(child)
+        real_stop(child)
+
+    monkeypatch.setattr(runner, "_stop_process", recording_stop)
+
+    killer = threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    killer.daemon = True
+    killer.start()
+    started = time.monotonic()
+    try:
+        exit_code = runner.run_workflow(workflow.dag_id, "real-sigterm")
+    finally:
+        killer.cancel()
+    elapsed = time.monotonic() - started
+
+    assert seen, "the SIGTERM handler must reach _stop_process"
+    assert seen[0] is not None, (
+        "handler saw no child: run_workflow binds `child` only after _run_task returns"
+    )
+    assert elapsed < sleep_seconds, (
+        f"SIGTERM must kill the in-flight child; ran the full {sleep_seconds}s ({elapsed:.1f}s)"
+    )
+    assert exit_code == 1, "a cancelled run must not report success"
 
 
 def test_signal_handlers_are_restored_after_a_run(state_dir, monkeypatch, capsys):
