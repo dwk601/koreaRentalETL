@@ -434,6 +434,123 @@ def test_sigterm_terminates_the_in_flight_child_and_cancels_the_run(state_dir, m
     assert exit_code == 1, "a cancelled run must not report success"
 
 
+def test_child_started_hook_is_live_during_a_run_and_cleared_afterwards(
+    state_dir, monkeypatch, capsys
+):
+    """3ffa4af's child hook is module-global state; it must not leak past a run.
+
+    ``_run_task`` now reports its Popen through the module-level
+    ``_child_started`` hook. The hook has to be live while a task runs --
+    otherwise the SIGTERM handler is blind again, which is the defect 3ffa4af
+    fixed -- and it must be restored afterwards so a finished run's closure
+    cannot keep mutating its dead ``child`` or pin that process object.
+    """
+    assert runner._child_started is None, "hook must start clean"
+    _workflow(monkeypatch, runner.Task("only", ("only",)))
+    during: list[object] = []
+
+    def fake_run(command, timeout):
+        during.append(runner._child_started)
+        return None, 0
+
+    monkeypatch.setattr(runner, "_run_task", fake_run)
+
+    assert runner.run_workflow("korean_rental_cleanup", "hook-clean") == 0
+    _summary(capsys)
+
+    assert during and during[0] is not None, "hook must be live while a task runs"
+    assert runner._child_started is None, "hook leaked past the run"
+
+
+def test_child_started_hook_is_cleared_when_the_workflow_raises(state_dir, monkeypatch, capsys):
+    """The hook restore shares the ``finally`` that restores the signal handlers.
+
+    An exception mid-run must not strand the global pointing at a dead run's
+    closure; the next run would then have two writers for its ``child``.
+    """
+    _workflow(monkeypatch, runner.Task("only", ("only",)))
+
+    def boom(command, timeout):
+        raise RuntimeError("popen exploded")
+
+    monkeypatch.setattr(runner, "_run_task", boom)
+
+    assert runner.run_workflow("korean_rental_cleanup", "hook-raise") == 1
+    assert _summary(capsys)["status"] == "failed"
+    assert runner._child_started is None, "hook leaked after an exception"
+
+
+def test_interrupt_during_the_only_task_still_cancels_a_zero_exit_run(
+    state_dir, monkeypatch, capsys
+):
+    """A task that exits 0 as the signal lands must not be reported as success.
+
+    3ffa4af hoisted the ``if interrupted:`` check above the ``if exit_code:``
+    branch, so cancellation wins even when the task itself succeeded. With a
+    single task there is no following task to mark skipped and the ``continue``
+    falls straight out of the loop, so this is the case where a missed
+    ``status`` assignment would silently resurface as "success"/0.
+    """
+    _workflow(monkeypatch, runner.Task("only", ("only",)))
+
+    def fake_run(command, timeout):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return None, 0
+
+    monkeypatch.setattr(runner, "_run_task", fake_run)
+
+    assert runner.run_workflow("korean_rental_cleanup", "interrupt-last") == 1
+    summary = _summary(capsys)
+    assert summary["status"] == "cancelled"
+    assert summary["tasks"] == [{"name": "only", "attempt": 1, "exit_code": 0}]
+
+
+def test_sigterm_stops_the_running_task_not_an_earlier_finished_one(state_dir, monkeypatch, capsys):
+    """The hook must hand over the *current* child, not a finished predecessor.
+
+    Before 3ffa4af ``child`` only ever held what the previous ``_run_task``
+    returned, so a signal arriving during task two could at best reach task
+    one's already-exited process, where ``_stop_process`` returns immediately on
+    its ``poll()`` guard. Uses the real ``_run_task`` with two real subprocesses
+    -- the first exits at once, the second sleeps -- so the signal lands while
+    the second is genuinely in flight.
+    """
+    sleep_seconds = 3.0
+    _workflow(
+        monkeypatch,
+        runner.Task("quick", (sys.executable, "-c", "pass")),
+        runner.Task("slow", (sys.executable, "-c", f"import time; time.sleep({sleep_seconds})")),
+    )
+    seen: list[object] = []
+    real_stop = runner._stop_process
+
+    def recording_stop(child):
+        seen.append(child)
+        real_stop(child)
+
+    monkeypatch.setattr(runner, "_stop_process", recording_stop)
+
+    killer = threading.Timer(0.6, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    killer.daemon = True
+    killer.start()
+    started = time.monotonic()
+    try:
+        assert runner.run_workflow("korean_rental_cleanup", "stale-child") == 1
+    finally:
+        killer.cancel()
+    elapsed = time.monotonic() - started
+    _summary(capsys)
+
+    assert seen, "the SIGTERM handler must reach _stop_process"
+    assert seen[-1] is not None, "handler saw no child at all"
+    assert "time.sleep" in " ".join(seen[-1].args), (
+        f"handler got a stale child, not the running task: {seen[-1].args!r}"
+    )
+    assert elapsed < sleep_seconds, (
+        f"the running task survived SIGTERM ({elapsed:.1f}s of {sleep_seconds}s)"
+    )
+
+
 def test_signal_handlers_are_restored_after_a_run(state_dir, monkeypatch, capsys):
     _workflow(monkeypatch, runner.Task("cleanup", ("cleanup",)))
     monkeypatch.setattr(runner, "_run_task", lambda command, timeout: (None, 0))
