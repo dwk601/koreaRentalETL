@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from korean_rental_etl.transform.classifier import classify
+from korean_rental_etl.transform.normalizers.contact import normalize_contact
 from korean_rental_etl.transform.normalizers.date import normalize_date
 from korean_rental_etl.transform.normalizers.price import normalize_price
 from korean_rental_etl.transform.parsers._common import (
@@ -337,3 +338,106 @@ class TestDeadlineAndReferenceDates:
         assert normalize_date("01-01", reference=reference)["posted_at_utc"] == datetime(
             2026, 1, 1, tzinfo=UTC
         )
+
+
+# SV Koreans detail markup where the metadata table carries no phone/email and
+# the contact sits inside the free-form description (see saved SV sample).
+SV_BODY_CONTACT_HTML = """<!DOCTYPE html>
+<html lang="ko"><body>
+<article class="mb-4" id="bo_v">
+  <header class="font-weight-normal mb-2">
+    <div class="f-sm text-muted">하우스<span class="sr-only">분류</span></div>
+    <h1 id="bo_v_title">San Jose 깔끔한 방 렌트</h1>
+  </header>
+  <section id="bo_v_info">
+    <time class="f-xs" datetime="2026-09-18T13:52:01+09:00">2026.09.18 13:52</time>
+  </section>
+  <section id="bo_v_con">
+    <div class="view-content">
+      안녕하세요.<br/>
+      North San Jose Single house 에서 2층 방 1개 렌트 놓습니다.<br/>
+      -주차 용이, 집 앞 Street Parking 가능<br/>
+      -Safeway, Costco 등 쇼핑 센터 5-10분 거리<br/>
+      연락처 : 510-358-9619
+    </div>
+  </section>
+  <section id="bo_v_atc">
+    <div>
+      <table>
+        <tr><td><span>지역/위치</span></td><td><span class="na-bar"></span> North san jose</td></tr>
+        <tr><td><span>전화번호</span></td><td><span class="na-bar"></span> </td></tr>
+        <tr><td><span>이메일</span></td><td><span class="na-bar"></span> </td></tr>
+        <tr><td><span>가격</span></td><td><span class="na-bar"></span> 0</td></tr>
+      </table>
+    </div>
+  </section>
+</article>
+</body></html>"""
+
+
+class TestExplicitTypeKeywordCoverage:
+    """An explicit board category must still reach the keyword table."""
+
+    @pytest.mark.parametrize(
+        ("property_type_raw", "expected"),
+        [
+            ("콘도", "condo"),
+            ("단독주택", "house"),
+            ("주차", "parking"),
+            ("서브렛", "sublet"),
+        ],
+    )
+    def test_unmapped_but_known_category_words_still_classify(
+        self, property_type_raw: str, expected: str
+    ) -> None:
+        category = classify(
+            title_ko="렌트합니다", body_ko="연락주세요", property_type_raw=property_type_raw
+        )
+
+        assert category == expected, (
+            f"{property_type_raw!r} classified as {category!r}: an explicit source category "
+            "outside the hard-coded map is being discarded instead of matched by keyword"
+        )
+
+    def test_mapped_categories_and_prose_precedence_still_hold(self) -> None:
+        assert classify(property_type_raw="룸메", title_ko="싱글하우스") == "roommate_wanted"
+        assert classify(property_type_raw="하우스", title_ko="둘루스 싱글하우스 렌트") == "house"
+        assert classify(title_ko="산호세 쉐어하우스 룸메이트 구합니다") in {
+            "roommate_wanted",
+            "room_share",
+        }
+
+
+class TestSvkoreansBodyExtraction:
+    def test_description_without_a_view_content_wrapper_is_not_lost(self) -> None:
+        """`#bo_v_con` itself holds the text on some SV posts."""
+        html = (FIXTURES / "svkoreans" / "detail_12345.html").read_text()
+        parsed = SVKoreansParser().parse_detail(html, "https://svkoreans.com/rent_housing/12345")
+
+        assert parsed["body_ko"] != "", (
+            "the SV description is dropped when #bo_v_con has no inner .view-content"
+        )
+        assert "즉시 입주 가능합니다." in parsed["body_ko"]
+        assert "방 1개, 화장실 1개, 주차 가능" in parsed["body_ko"].splitlines()
+
+
+class TestSvkoreansContactFallback:
+    def test_body_fallback_yields_the_phone(self) -> None:
+        parsed = SVKoreansParser().parse_detail(
+            SV_BODY_CONTACT_HTML, "https://svkoreans.com/rent_housing/1766"
+        )
+
+        assert normalize_contact(parsed["contact_block"])["phone"] == "510-358-9619"
+
+    def test_body_fallback_is_scoped_to_contact_evidence(self) -> None:
+        """The contact column must not become a second copy of the description."""
+        parsed = SVKoreansParser().parse_detail(
+            SV_BODY_CONTACT_HTML, "https://svkoreans.com/rent_housing/1766"
+        )
+        contact_block = parsed["contact_block"]
+
+        assert "안녕하세요." not in contact_block, (
+            "the whole listing description was stored as the contact block"
+        )
+        assert "쇼핑 센터" not in contact_block
+        assert len(contact_block) < len(parsed["body_ko"])
