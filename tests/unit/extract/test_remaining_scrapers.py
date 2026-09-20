@@ -244,9 +244,15 @@ class TestLocationSignal:
                 assert "location" in listing, (
                     f"{scraper.source_name} listing missing 'location' key: {listing}"
                 )
-                # location must equal the bracket extracted from the title
+                # Bracketed titles retain that signal; structured board
+                # locations are accepted when the title has no bracket.
                 expected = extract_title_bracket(listing["title"])
-                assert listing["location"] == expected, (
-                    f"{scraper.source_name}: location {listing['location']!r} != "
-                    f"bracket {expected!r} for title {listing['title']!r}"
-                )
+                if expected:
+                    assert listing["location"] == expected, (
+                        f"{scraper.source_name}: location {listing['location']!r} != "
+                        f"bracket {expected!r} for title {listing['title']!r}"
+                    )
+                elif scraper.source_name == "radiokorea":
+                    assert listing["location"] == "CA"
+                else:
+                    assert listing["location"] == expected

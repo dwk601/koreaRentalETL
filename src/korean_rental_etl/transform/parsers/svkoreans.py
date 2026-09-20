@@ -63,7 +63,10 @@ def _extract_description(content_el: Tag | None) -> str:
         return ""
     for table in content_el.find_all("table"):
         table.decompose()
-    return extract_body_text(content_el, [".view-content", "#bo_v_con"])
+    description = content_el.select_one(".view-content") or content_el
+    return extract_body_text(description, ["#bo_v_con"]) or extract_body_text(
+        description, [".view-content"]
+    )
 
 
 class SVKoreansParser(BaseParser):
@@ -92,7 +95,9 @@ class SVKoreansParser(BaseParser):
         time_el = soup.select_one("#bo_v_info time[datetime]")
         if time_el:
             datetime_attr = time_el.get("datetime")
-            raw_posted_at = datetime_attr if isinstance(datetime_attr, str) else extract_text(time_el)
+            raw_posted_at = (
+                datetime_attr if isinstance(datetime_attr, str) else extract_text(time_el)
+            )
         else:
             raw_posted_at = extract_text(soup.select_one("#bo_v_info time"))
 
@@ -120,13 +125,24 @@ class SVKoreansParser(BaseParser):
         if email:
             contact_parts.append(f"이메일: {email}")
         contact_block = "\n".join(contact_parts)
+        if not contact_block:
+            contact_lines = [
+                line
+                for line in body_ko.splitlines()
+                if re.search(
+                    r"연락처|전화|phone|tel|\b\d{3}[-.) ]\d{3}[- ]\d{4}\b", line, re.IGNORECASE
+                )
+            ]
+            contact_block = "\n".join(contact_lines)
 
         return {
             "title_ko": title_ko,
             "body_ko": body_ko,
             "raw_price": raw_price,
             "raw_location": raw_location,
-            "explicit_raw_location": raw_location if meta.get("지역/위치") or meta.get("위치") else None,
+            "explicit_raw_location": raw_location
+            if meta.get("지역/위치") or meta.get("위치")
+            else None,
             "raw_posted_at": raw_posted_at,
             "contact_block": contact_block,
             "bedrooms": features["bedrooms"],

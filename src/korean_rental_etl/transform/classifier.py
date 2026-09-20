@@ -80,11 +80,33 @@ def classify(
     Returns:
         Category string.
     """
+    explicit = property_type_raw.strip().lower()
+    explicit_map = {
+        "하우스": "house",
+        "룸메": "roommate_wanted",
+        "룸메이트": "roommate_wanted",
+        "아파트": "apartment",
+        "사무실상가": "commercial_space",
+        "사무실": "commercial_space",
+        "상가": "commercial_space",
+    }
+    if explicit in explicit_map:
+        return explicit_map[explicit]
+
+    # A roommate/room-share signal wins over the generic house substring in
+    # 쉐어하우스 and similar prose.
     combined_text = f"{property_type_raw} {title_ko} {body_ko} {title_en} {body_en}".lower()
+    prose_text = f"{title_ko} {body_ko} {title_en} {body_en}".lower()
+    if any(keyword in prose_text for keyword in ("룸메이트", "룸메", "roommate")):
+        return "roommate_wanted"
+    if any(keyword in prose_text for keyword in ("쉐어하우스", "room share", "shared room")):
+        return "room_share"
 
     matched_categories = []
     for category in CATEGORY_PRIORITY:
-        keywords = cast("dict[str, list[str]]", CATEGORY_KEYWORDS.get(category, {"ko": [], "en": []}))
+        keywords = cast(
+            "dict[str, list[str]]", CATEGORY_KEYWORDS.get(category, {"ko": [], "en": []})
+        )
         for kw in keywords["ko"] + keywords["en"]:
             if kw.lower() in combined_text:
                 matched_categories.append(category)

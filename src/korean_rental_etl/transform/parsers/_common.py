@@ -155,7 +155,7 @@ def extract_labelled_field(text: str, labels: list[str]) -> str:
             continue
         for label in labels:
             match = re.match(
-                rf"^[■□•●▪▶*\-\s]*{re.escape(label)}\s*(?:(?::|：)\s*)?(.*)$",
+                rf"^[■□•●▪▶*\-\s]*{re.escape(label)}(?:\s*(?::|：)|\s*$)(.*)$",
                 line,
                 flags=re.IGNORECASE,
             )
@@ -180,6 +180,17 @@ def extract_body_text(soup: Any, selectors: list[str]) -> str:
         return ""
     for selector in selectors:
         element = soup.select_one(selector)
+        if (
+            not element
+            and selector.startswith("#")
+            and getattr(soup, "get", None)
+            and soup.get("id") == selector[1:]
+        ):
+            element = soup
+        if not element and selector.startswith(".") and getattr(soup, "get", None):
+            classes = soup.get("class", [])
+            if selector[1:] in classes:
+                element = soup
         if not element:
             continue
         clone = BeautifulSoup(str(element), "html.parser")
@@ -203,11 +214,19 @@ def extract_price_fallback(text: str) -> str:
         r"원래|정가|할인|discount|original|promo|promotion|마감|입주일|available|availability",
         re.IGNORECASE,
     )
-    currency = re.compile(r"(?:[$₩]|\bUSD\b|\bKRW\b|불|달러|원)", re.IGNORECASE)
+    currency = re.compile(
+        r"(?:[$₩]|\bUSD\b|\bKRW\b|(?<![가-힣])불(?!포함)|(?<![가-힣])달러|(?<![가-힣])원(?!룸))",
+        re.IGNORECASE,
+    )
     result: list[str] = []
     for line in text.splitlines():
         clean = " ".join(line.split())
-        if clean and currency.search(clean) and re.search(r"\d", clean) and not rejected.search(clean):
+        has_amount = re.search(
+            r"(?:[$₩]\s*[\d,]+|[\d,]+\s*(?:USD|KRW|불|달러|원)\b|(?:월세|렌트|보증금|디파짓)\s*[:：]?\s*[$₩]?\s*[\d,]+)",
+            clean,
+            re.IGNORECASE,
+        )
+        if clean and currency.search(clean) and has_amount and not rejected.search(clean):
             result.append(clean)
     return "\n".join(result)
 
@@ -231,7 +250,7 @@ def extract_dwelling_features(text: str) -> dict[str, int | float | None]:
     if not room_offer:
         patterns = (
             r"(?P<bed>\d+(?:\.\d+)?)\s*(?:베드(?:룸)?|bed(?:room)?s?|br)\s*[/+&,및]\s*"
-            r"(?P<bath>\d+(?:\.\d+)?)\s*(?:베스|바스|bath(?:room)?s?|ba|화장실)",
+            r"(?P<bath>\d+(?:\.\d+)?)\s*(?:베스|바스|bath(?:room)?s?|화장실)",
             r"(?P<bed>\d+(?:\.\d+)?)\s*B\s*[/+]\s*(?P<bath>\d+(?:\.\d+)?)\s*B\b",
             r"(?P<bed>\d+(?:\.\d+)?)\s*bedrooms?\s*(?:/|and|&)\s*"
             r"(?P<bath>\d+(?:\.\d+)?)\s*bathrooms?",
@@ -243,17 +262,27 @@ def extract_dwelling_features(text: str) -> dict[str, int | float | None]:
                 bathrooms = number(match.group("bath"))
                 break
         if bedrooms is None:
-            match = re.search(r"(\d+(?:\.\d+)?)\s*(?:베드(?:룸)?|bed(?:room)?s?|br)", text, re.IGNORECASE)
+            match = re.search(
+                r"(\d+(?:\.\d+)?)\s*(?:베드(?:룸)?|bed(?:room)?s?|br)", text, re.IGNORECASE
+            )
             if match:
                 bedrooms = number(match.group(1))
         if bathrooms is None:
-            match = re.search(r"(\d+(?:\.\d+)?)\s*(?:베스|바스|bath(?:room)?s?|ba)", text, re.IGNORECASE)
+            match = re.search(
+                r"(\d+(?:\.\d+)?)\s*(?:베스|바스|bath(?:room)?s?)\b", text, re.IGNORECASE
+            )
             if match:
                 bathrooms = number(match.group(1))
 
     size_sqft: int | None = None
-    for match in re.finditer(r"(?<![\d.])([\d,]+)\s*(?:sq\s*ft|sqft|square\s+feet|sf)\b", text, re.IGNORECASE):
-        context = text[max(0, match.start() - 45) : match.end() + 20]
+    for match in re.finditer(
+        r"(?<![\d.])([\d,]+)\s*(?:sq\s*ft|sqft|square\s+feet|sf)\b", text, re.IGNORECASE
+    ):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        line_end = text.find("\n", match.end())
+        if line_end < 0:
+            line_end = len(text)
+        context = text[line_start:line_end]
         if re.search(r"대지|lot\s*(?:area|size)?|land", context, re.IGNORECASE):
             continue
         size_sqft = int(match.group(1).replace(",", ""))

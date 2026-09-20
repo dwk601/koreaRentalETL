@@ -37,7 +37,13 @@ class GTKSAParser(BaseParser):
             source_listing_id = match.group(1)
 
         # Title extraction with fallbacks
-        title_selectors = ["#bo_v_title .bo_v_tit", "#bo_v_tit", "#bo_v_atc_title", "#hd_h1", ".view_title"]
+        title_selectors = [
+            "#bo_v_title .bo_v_tit",
+            "#bo_v_tit",
+            "#bo_v_atc_title",
+            "#hd_h1",
+            ".view_title",
+        ]
         title_ko = extract_text_first_match(soup, title_selectors)
         if not title_ko:
             t = soup.find("title")
@@ -76,6 +82,7 @@ class GTKSAParser(BaseParser):
         info_date = soup.select_one("#bo_v_info .if_date")
         if info_date:
             raw_posted_at = extract_text(info_date)
+            raw_posted_at = re.sub(r"^작성일\s*", "", raw_posted_at).strip()
 
         features = extract_dwelling_features(f"{title_ko}\n{body_ko}")
         property_type_raw = extract_text_first_match(soup, ["#bo_v_title .bo_v_cate", ".bo_v_cate"])
