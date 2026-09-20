@@ -56,13 +56,19 @@ class GtksaScraper(BaseScraper):
 
                 full_url = selector.urljoin(href) if hasattr(selector, "urljoin") else href
                 if not full_url.startswith("http"):
-                    full_url = f"https://gtksa.net{href}" if href.startswith("/") else f"https://gtksa.net/{href}"
+                    full_url = (
+                        f"https://gtksa.net{href}"
+                        if href.startswith("/")
+                        else f"https://gtksa.net/{href}"
+                    )
                 match = re.search(r"wr_id=(\d+)", full_url)
                 if not match:
                     continue
                 wr_id = match.group(1)
                 date_cells = row.css("td.td_datetime")
-                post_date = parse_korean_date(date_cells[0].get_all_text().strip()) if date_cells else None
+                post_date = (
+                    parse_korean_date(date_cells[0].get_all_text().strip()) if date_cells else None
+                )
                 if post_date and not self._within_cutoff(post_date):
                     page_has_stale = True
                 category = row.css("a.bo_cate_link")

@@ -92,7 +92,9 @@ class SVKoreansParser(BaseParser):
         time_el = soup.select_one("#bo_v_info time[datetime]")
         if time_el:
             datetime_attr = time_el.get("datetime")
-            raw_posted_at = datetime_attr if isinstance(datetime_attr, str) else extract_text(time_el)
+            raw_posted_at = (
+                datetime_attr if isinstance(datetime_attr, str) else extract_text(time_el)
+            )
         else:
             raw_posted_at = extract_text(soup.select_one("#bo_v_info time"))
 
@@ -120,13 +122,17 @@ class SVKoreansParser(BaseParser):
         if email:
             contact_parts.append(f"이메일: {email}")
         contact_block = "\n".join(contact_parts)
+        if not contact_block:
+            contact_block = body_ko
 
         return {
             "title_ko": title_ko,
             "body_ko": body_ko,
             "raw_price": raw_price,
             "raw_location": raw_location,
-            "explicit_raw_location": raw_location if meta.get("지역/위치") or meta.get("위치") else None,
+            "explicit_raw_location": raw_location
+            if meta.get("지역/위치") or meta.get("위치")
+            else None,
             "raw_posted_at": raw_posted_at,
             "contact_block": contact_block,
             "bedrooms": features["bedrooms"],

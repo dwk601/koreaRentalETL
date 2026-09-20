@@ -49,6 +49,18 @@ def normalize_date(raw_date: str, reference: datetime | None = None) -> dict[str
             logger.warning("Invalid Korean date: %s", raw_date)
             return {"posted_at_utc": None}
 
+    # GTKSA detail metadata uses YY-MM-DD HH:MM without an offset.
+    detail_match = re.match(r"(\d{2})-(\d{2})-(\d{2})(?:\s+(\d{2}:\d{2}))?$", raw_date)
+    if detail_match:
+        try:
+            value = f"20{detail_match.group(1)}-{detail_match.group(2)}-{detail_match.group(3)}"
+            if detail_match.group(4):
+                value += f"T{detail_match.group(4)}"
+            parsed = datetime.fromisoformat(value).replace(tzinfo=UTC)
+            return {"posted_at_utc": parsed}
+        except ValueError:
+            return {"posted_at_utc": None}
+
     # ISO date/time, preserving an explicit offset and therefore the instant.
     iso_match = re.match(
         r"(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?))?",
@@ -83,7 +95,12 @@ def normalize_date(raw_date: str, reference: datetime | None = None) -> dict[str
                 if len(match.group(1)) == 4:
                     parsed = datetime.strptime(raw_date[:16], "%Y.%m.%d %H:%M").replace(tzinfo=UTC)
                 else:
-                    parsed = datetime(2000 + int(match.group(3)), int(match.group(1)), int(match.group(2)), tzinfo=UTC)
+                    parsed = datetime(
+                        2000 + int(match.group(3)),
+                        int(match.group(1)),
+                        int(match.group(2)),
+                        tzinfo=UTC,
+                    )
                 return {"posted_at_utc": parsed}
             except ValueError:
                 return {"posted_at_utc": None}

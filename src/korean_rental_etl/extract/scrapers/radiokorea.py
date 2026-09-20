@@ -89,6 +89,7 @@ class RadiokoreaScraper(BaseScraper):
                     page_has_stale = True
 
                 category_nodes = anchor.css(".ca_name")
+                location_nodes = anchor.css(".location")
                 price_nodes = anchor.css(".price")
                 yield self._build_listing(
                     url=full_url,
@@ -97,8 +98,13 @@ class RadiokoreaScraper(BaseScraper):
                 ) | {
                     "post_date": post_date,
                     "post_date_ambiguous": False,
-                    "category": category_nodes[0].get_all_text().strip() if category_nodes else None,
-                    "location": self._build_listing(full_url, listing_id, title)["location"],
+                    "category": category_nodes[0].get_all_text().strip()
+                    if category_nodes
+                    else None,
+                    "location": (
+                        self._build_listing(full_url, listing_id, title)["location"]
+                        or (location_nodes[0].get_all_text().strip() if location_nodes else "")
+                    ),
                     "price": price_nodes[0].get_all_text().strip() if price_nodes else None,
                 }
 

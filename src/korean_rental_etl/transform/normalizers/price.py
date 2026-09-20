@@ -41,15 +41,26 @@ def normalize_price(raw_price: str) -> dict[str, Any]:
     lease_type: str | None = None
     currency_raw = "USD"
 
-    # Reject values explicitly presented as stale/original or as a promotion.
-    usable_lines = [
-        line.strip()
-        for line in raw_price.splitlines()
-        if line.strip()
-        and not re.search(
-            r"원래|정가|할인|discount|original|promo|promotion", line, re.IGNORECASE
+    # Remove only stale/original portions; the offered amount may share a line.
+    usable_lines: list[str] = []
+    for raw_line in raw_price.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        line = re.sub(
+            r"\([^)]*(?:원래|정가|할인|discount|original|promo|promotion)[^)]*\)",
+            "",
+            line,
+            flags=re.IGNORECASE,
         )
-    ]
+        line = re.split(
+            r"(?:원래|정가|할인|discount|original|promo|promotion)",
+            line,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip()
+        if line:
+            usable_lines.append(line)
     usable_text = "\n".join(usable_lines)
 
     # Detect lease type from keywords. A deposit line alone still belongs to a
@@ -64,12 +75,12 @@ def normalize_price(raw_price: str) -> dict[str, Any]:
     else:
         lease_type = "monthly"
 
-    # Parse each line so labels, rather than numeric magnitude, establish the
-    # role. Magnitude remains the conservative fallback for unlabeled pairs.
+    # Parse explicit currency evidence only. A bare number is ambiguous on a
+    # US board and must not be silently converted as KRW.
     amounts: list[tuple[Decimal, str | None, str]] = []
     for original_line in usable_lines:
         line_parts = re.split(
-            r"(?=(?:월세|월\s*렌트|보증금|디파짓|rent|deposit|monthly))",
+            r"(?=(?:월세|월\s*렌트|보증금|디파짓|rent|monthly|/month|deposit))",
             original_line,
             flags=re.IGNORECASE,
         )
@@ -77,29 +88,36 @@ def normalize_price(raw_price: str) -> dict[str, Any]:
             labels: str | None = None
             if re.search(r"보증금|디파짓|deposit", line, re.IGNORECASE):
                 labels = "deposit"
-            elif re.search(r"월세|월\s*렌트|rent|monthly", line, re.IGNORECASE):
+            elif re.search(r"월세|월\s*렌트|rent|monthly|/month", line, re.IGNORECASE):
                 labels = "rent"
-            usd_matches = re.findall(r"(?:[$]|\bUSD\b|불|달러)\s*([\d,]+)|([\d,]+)\s*(?:불|달러|USD)\b", line, re.IGNORECASE)
-            usd_values = [value for pair in usd_matches for value in pair if value]
-            krw_matches = re.findall(r"[₩]\s*([\d,]+)|([\d,]+)\s*원", line)
-            krw_values = [value for pair in krw_matches for value in pair if value]
-            plain_values = re.findall(r"(?<![\w.])[\d][\d,]*(?:\.\d+)?(?![\w.])", line)
-            if usd_values:
-                values = [(_parse_amount(value), "USD") for value in usd_values]
-            elif krw_values:
-                values = [(_parse_amount(value), "KRW") for value in krw_values]
-            else:
-                values = [(_parse_amount(value), "KRW") for value in plain_values]
-            for value, currency in values:
-                if value is not None:
-                    amounts.append((value, labels, currency))
+
+            usd_values = re.findall(
+                r"(?:\$|\bUSD\b)\s*([\d,]+(?:\.\d+)?)|"
+                r"([\d,]+(?:\.\d+)?)\s*(?:불|달러|USD)\b",
+                line,
+                re.IGNORECASE,
+            )
+            krw_values = re.findall(
+                r"₩\s*([\d,]+(?:\.\d+)?)|([\d,]+(?:\.\d+)?)\s*원\b",
+                line,
+            )
+            parsed_values: list[tuple[str, str]] = [
+                (value, "USD") for pair in usd_values for value in pair if value
+            ]
+            parsed_values.extend((value, "KRW") for pair in krw_values for value in pair if value)
+            for value, currency in parsed_values:
+                parsed = _parse_amount(value)
+                if parsed is not None:
+                    amounts.append((parsed, labels, currency))
 
     if amounts and all(currency == "KRW" for _, _, currency in amounts):
         currency_raw = "KRW"
         converted = [(value * KRW_TO_USD, role) for value, role, _ in amounts]
     else:
         currency_raw = "USD"
-        converted = [(value, role) for value, role, amount_currency in amounts if amount_currency != "KRW"]
+        converted = [
+            (value, role) for value, role, amount_currency in amounts if amount_currency != "KRW"
+        ]
 
     labelled_rent = [value for value, role in converted if role == "rent"]
     labelled_deposit = [value for value, role in converted if role == "deposit"]
