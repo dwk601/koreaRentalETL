@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from korean_rental_etl.db.connection import get_cursor
-from korean_rental_etl.extract.raw_writer import get_unparsed_pages
+from korean_rental_etl.extract.raw_writer import get_unparsed_pages, snapshot_identity_sql
 from korean_rental_etl.load.audit import finish_run, start_run
 from korean_rental_etl.transform.classifier import classify
 from korean_rental_etl.transform.dedup.fuzzy_layer import find_duplicates
@@ -219,12 +219,15 @@ def enrich_existing(
                 FROM public.listings l
                 JOIN public.sources s ON s.id = l.source_id
                 JOIN raw.scraped_pages rp
-                  ON rp.source_id = l.source_id AND rp.url = l.url
+                  ON rp.source_id = l.source_id
+                 AND {snapshot_identity_sql("s.name", "rp.url")} =
+                     {snapshot_identity_sql("s.name", "l.url")}
                 WHERE {" AND ".join(clauses)}
                   AND NOT EXISTS (
                       SELECT 1 FROM raw.scraped_pages newer
                       WHERE newer.source_id = rp.source_id
-                        AND newer.url = rp.url
+                        AND {snapshot_identity_sql("s.name", "newer.url")} =
+                            {snapshot_identity_sql("s.name", "rp.url")}
                         AND (newer.fetched_at, newer.id) > (rp.fetched_at, rp.id)
                   )
                 ORDER BY l.id

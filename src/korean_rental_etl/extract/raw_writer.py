@@ -14,6 +14,36 @@ from korean_rental_etl.db.connection import get_cursor
 logger = logging.getLogger(__name__)
 
 
+def snapshot_identity_sql(source: str, url: str) -> str:
+    """Return SQL for a source listing identity, with a URL fallback.
+
+    Each source parser has a stable identifier in its detail URL.  Query
+    parameters are intentionally not sorted or broadly discarded in the
+    fallback: for an unknown source, only paging hints are removed.
+    """
+    fallback = (
+        "regexp_replace("
+        "regexp_replace("
+        "regexp_replace("
+        f"{url}, '([?&])(page|pageid)=[^&]*(&|$)', '\\1', 'gi'"
+        "), '\\?&', '?', 'g'"
+        "), '[?&]$', '')"
+    )
+    return f"""CASE
+        WHEN {source} = 'svkoreans' AND {url} ~ '/rent_housing/[0-9]+'
+            THEN {source} || ':' || regexp_replace({url}, '.*\\/rent_housing\\/([0-9]+).*', '\\1')
+        WHEN {source} IN ('gtksa', 'radiokorea') AND {url} ~ '[?&]wr_id=[^&#]+'
+            THEN {source} || ':' || regexp_replace({url}, '.*[?&]wr_id=([^&#]+).*', '\\1')
+        WHEN {source} = 'missyusa' AND {url} ~ '[?&]idx=[^&#]+'
+            THEN {source} || ':' || regexp_replace({url}, '.*[?&]idx=([^&#]+).*', '\\1')
+        WHEN {source} = 'ktown_koreadaily' AND {url} ~ '[?&]data=[^&#]+'
+            THEN {source} || ':' || regexp_replace({url}, '.*[?&]data=([^&#]+).*', '\\1')
+        WHEN {source} = 'illinoisksa' AND {url} ~ '[?&]uid=[^&#]+'
+            THEN {source} || ':' || regexp_replace({url}, '.*[?&]uid=([^&#]+).*', '\\1')
+        ELSE {source} || ':url:' || {fallback}
+    END"""
+
+
 def _json_list_meta(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
     """Keep the list evidence small and JSON serializable in raw snapshots."""
     if metadata is None:
@@ -68,11 +98,19 @@ def save(
     with get_cursor() as cur:
         cur.execute(
             """
-            INSERT INTO raw.scraped_pages
+            INSERT INTO raw.scraped_pages AS existing
             (source_id, url, html_content, content_hash, http_status, list_meta, list_page_location)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (source_id, url, content_hash) DO NOTHING
-            RETURNING id
+            ON CONFLICT (source_id, url, content_hash) DO UPDATE SET
+                list_meta = COALESCE(existing.list_meta, '{}'::jsonb)
+                    || jsonb_strip_nulls(COALESCE(EXCLUDED.list_meta, '{}'::jsonb)),
+                list_page_location = COALESCE(
+                    EXCLUDED.list_page_location, existing.list_page_location
+                ),
+                fetched_at = NOW()
+            WHERE EXCLUDED.list_meta IS NOT NULL
+               OR EXCLUDED.list_page_location IS NOT NULL
+            RETURNING id, (xmax = 0) AS inserted
             """,
             (
                 source_id,
@@ -85,7 +123,12 @@ def save(
             ),
         )
         result = cur.fetchone()
-        inserted = result is not None
+        if result is None:
+            inserted = False
+        elif isinstance(result, dict):
+            inserted = bool(result.get("inserted", True))
+        else:
+            inserted = True
 
     if inserted:
         logger.debug(
@@ -112,24 +155,29 @@ def get_unparsed_pages(source_id: int, limit: int = 100) -> list[dict[str, objec
     Returns:
         List of dicts with page data.
     """
+    identity = snapshot_identity_sql("s.name", "rp.url")
+    newer_identity = snapshot_identity_sql("s.name", "newer.url")
+    staged_identity = snapshot_identity_sql("s.name", "ls.url")
     with get_cursor() as cur:
         cur.execute(
-            """
+            f"""
             SELECT rp.id, rp.source_id, rp.url, rp.html_content, rp.content_hash,
                    rp.list_page_location, rp.list_meta, rp.fetched_at
             FROM raw.scraped_pages rp
+            JOIN public.sources s ON s.id = rp.source_id
             WHERE rp.source_id = %s
               AND NOT EXISTS (
                   SELECT 1
                   FROM raw.scraped_pages newer
                   WHERE newer.source_id = rp.source_id
-                    AND newer.url = rp.url
+                    AND {newer_identity} = {identity}
                     AND (newer.fetched_at, newer.id) > (rp.fetched_at, rp.id)
               )
               AND NOT EXISTS (
                   SELECT 1 FROM staging.listings_staging ls
                   WHERE ls.source_id = rp.source_id
-                    AND ls.content_hash = rp.content_hash
+                    AND {staged_identity} = {identity}
+                    AND ls.parsed_at >= rp.fetched_at
               )
             ORDER BY rp.fetched_at DESC, rp.id DESC
             LIMIT %s

@@ -56,6 +56,28 @@ def test_dates_preserve_offset_and_use_capture_reference() -> None:
     assert normalize_date("마감일 12-31", reference=reference)["posted_at_utc"] is None
 
 
+def test_currency_followed_by_sf_is_not_interior_size() -> None:
+    from korean_rental_etl.transform.parsers._common import extract_dwelling_features
+
+    assert extract_dwelling_features("$2,500\nSF 다운타운")["size_sqft"] is None
+    html = (FIXTURES / "svkoreans" / "detail_12347.html").read_text()
+    parsed = SVKoreansParser().parse_detail(html, "https://svkoreans.com/rent_housing/12347")
+    assert parsed["size_sqft"] is None
+
+
+def test_multiline_discount_context_is_not_monthly_rent() -> None:
+    from korean_rental_etl.transform.parsers._common import extract_price_fallback
+
+    body = "문의하실 때 $100/mon\nDiscount 도 해준다고 하네요."
+    assert extract_price_fallback(body) == ""
+    html = (FIXTURES / "illinoisksa" / "detail_13946.html").read_text()
+    from korean_rental_etl.transform.parsers.illinoisksa import IllinoisksaParser
+
+    parsed = IllinoisksaParser().parse_detail(html, "https://illinoisksa.org/housing/?uid=13946")
+    assert parsed["raw_price"] == ""
+    assert normalize_price(parsed["raw_price"])["rent_monthly_usd"] is None
+
+
 def test_price_roles_and_contact_edge_cases() -> None:
     price = normalize_price("700불 디파짓700불")
     assert price["rent_monthly_usd"] == 700

@@ -219,14 +219,17 @@ def extract_price_fallback(text: str) -> str:
         re.IGNORECASE,
     )
     result: list[str] = []
-    for line in text.splitlines():
-        clean = " ".join(line.split())
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    for index, clean in enumerate(lines):
+        if not clean:
+            continue
+        context = " ".join(lines[max(0, index - 1) : min(len(lines), index + 2)])
         has_amount = re.search(
             r"(?:[$₩]\s*[\d,]+|[\d,]+\s*(?:USD|KRW|불|달러|원)\b|(?:월세|렌트|보증금|디파짓)\s*[:：]?\s*[$₩]?\s*[\d,]+)",
             clean,
             re.IGNORECASE,
         )
-        if clean and currency.search(clean) and has_amount and not rejected.search(clean):
+        if clean and currency.search(clean) and has_amount and not rejected.search(context):
             result.append(clean)
     return "\n".join(result)
 
@@ -283,7 +286,10 @@ def extract_dwelling_features(text: str) -> dict[str, int | float | None]:
         if line_end < 0:
             line_end = len(text)
         context = text[line_start:line_end]
+        prefix = text[max(line_start, match.start() - 20) : match.start()]
         if re.search(r"대지|lot\s*(?:area|size)?|land", context, re.IGNORECASE):
+            continue
+        if re.search(r"[$₩]\s*$|\b(?:USD|KRW)\s*$", prefix, re.IGNORECASE):
             continue
         size_sqft = int(match.group(1).replace(",", ""))
         break
