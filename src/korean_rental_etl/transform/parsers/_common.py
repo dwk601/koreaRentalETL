@@ -180,6 +180,17 @@ def extract_body_text(soup: Any, selectors: list[str]) -> str:
         return ""
     for selector in selectors:
         element = soup.select_one(selector)
+        if (
+            not element
+            and selector.startswith("#")
+            and getattr(soup, "get", None)
+            and soup.get("id") == selector[1:]
+        ):
+            element = soup
+        if not element and selector.startswith(".") and getattr(soup, "get", None):
+            classes = soup.get("class", [])
+            if selector[1:] in classes:
+                element = soup
         if not element:
             continue
         clone = BeautifulSoup(str(element), "html.parser")

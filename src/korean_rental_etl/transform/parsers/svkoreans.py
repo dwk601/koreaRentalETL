@@ -63,7 +63,10 @@ def _extract_description(content_el: Tag | None) -> str:
         return ""
     for table in content_el.find_all("table"):
         table.decompose()
-    return extract_body_text(content_el, [".view-content", "#bo_v_con"])
+    description = content_el.select_one(".view-content") or content_el
+    return extract_body_text(description, ["#bo_v_con"]) or extract_body_text(
+        description, [".view-content"]
+    )
 
 
 class SVKoreansParser(BaseParser):
@@ -123,7 +126,14 @@ class SVKoreansParser(BaseParser):
             contact_parts.append(f"이메일: {email}")
         contact_block = "\n".join(contact_parts)
         if not contact_block:
-            contact_block = body_ko
+            contact_lines = [
+                line
+                for line in body_ko.splitlines()
+                if re.search(
+                    r"연락처|전화|phone|tel|\b\d{3}[-.) ]\d{3}[- ]\d{4}\b", line, re.IGNORECASE
+                )
+            ]
+            contact_block = "\n".join(contact_lines)
 
         return {
             "title_ko": title_ko,
