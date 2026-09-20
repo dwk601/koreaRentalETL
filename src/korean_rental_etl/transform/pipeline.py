@@ -126,10 +126,11 @@ def transform_row(
     contact_norm = normalize_contact(parsed.get("contact_block", ""))
 
     # Classify
+    property_type_raw = parsed.get("property_type_raw") or list_meta.get("category")
     category = classify(
         title_ko=parsed.get("title_ko", ""),
         body_ko=parsed.get("body_ko", ""),
-        property_type_raw=parsed.get("property_type_raw") or list_meta.get("category", ""),
+        property_type_raw=property_type_raw or "",
     )
 
     # Geocode (non-fatal if fails)
@@ -176,7 +177,7 @@ def transform_row(
         "bedrooms": parsed.get("bedrooms"),
         "bathrooms": parsed.get("bathrooms"),
         "size_sqft": parsed.get("size_sqft"),
-        "property_type_raw": parsed.get("property_type_raw"),
+        "property_type_raw": property_type_raw,
         "lat": lat,
         "lon": lon,
         "is_duplicate": False,
@@ -247,13 +248,17 @@ def enrich_existing(
                 logger.warning("Enrichment parse error for %s: %s", raw_page["url"], exc)
                 continue
             fetched_at = raw_page.get("fetched_at")
-            posted_raw = parsed.get("raw_posted_at", "")
+            list_meta = raw_page.get("list_meta") or {}
+            posted_raw = parsed.get("raw_posted_at", "") or list_meta.get("post_date", "")
             date_norm = normalize_date(posted_raw, reference=fetched_at)
+            property_type_raw = parsed.get("property_type_raw") or list_meta.get("category")
             fields: dict[str, Any] = {
                 key: parsed.get(key)
-                for key in ("bedrooms", "bathrooms", "size_sqft", "property_type_raw")
+                for key in ("bedrooms", "bathrooms", "size_sqft")
                 if parsed.get(key) is not None
             }
+            if property_type_raw is not None:
+                fields["property_type_raw"] = property_type_raw
             title = parsed.get("title_ko")
             if title:
                 fields["title_ko"] = title
