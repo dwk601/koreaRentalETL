@@ -7,3 +7,12 @@ __pycache__
 *.py[cod]
 .coverage
 htmlcov
+
+# Local configuration and non-runtime documentation
+.env.*
+*.pem
+*.key
+.ssh/
+.agents/
+AGENTS.md
+CLAUDE.md
